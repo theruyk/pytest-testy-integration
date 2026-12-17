@@ -10,7 +10,7 @@ Development only (no change to the shipped plugin):
 
 ## 2.1.0
 
-Verified live against TestY 2.2.1 (commit b7dd0ee); 70 end-to-end tests run against a real TestY on every pull request.
+Verified live against TestY 2.2.1 (commit b7dd0ee); 70 end-to-end tests run against a real TestY on pull requests into dev and main.
 
 New opt-in features (defaults unchanged, except CI metadata, which is on by default):
 
