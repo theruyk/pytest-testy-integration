@@ -4,11 +4,13 @@
 
 Development only (no change to the shipped plugin):
 
-- The in-repo fake TestY server is gone. End-to-end tests now run against a real TestY (`pytest -m live`,
-  `scripts/live-testy.sh`, `.github/workflows/live.yml`); scenarios a real server cannot produce (5xx/429,
-  timeouts, expiring tokens, proxy-style pagination, a TestY older than 2.2) are `responses` unit tests.
+- End-to-end tests run against a real TestY (`pytest -m live`, `scripts/live-testy.sh`,
+  `.github/workflows/live.yml`); scenarios a real server cannot produce (5xx/429, timeouts, expiring tokens,
+  proxy-style pagination, a TestY older than 2.2) are `responses` unit tests.
 
 ## 2.1.0
+
+Verified live against TestY 2.2.1 (commit b7dd0ee); 70 end-to-end tests run against a real TestY on every pull request.
 
 New opt-in features (defaults unchanged, except CI metadata, which is on by default):
 
