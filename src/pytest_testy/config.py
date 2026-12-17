@@ -12,12 +12,17 @@ from urllib.parse import urlsplit
 import pytest
 from dotenv import dotenv_values
 
+from pytest_testy.ci import parse_attrs, render_template, split_env_attrs
 from pytest_testy.status import DEFAULT_STATUS_MAP, merge_status_map, parse_status_entries
 
 T = TypeVar("T")
 
 DEFAULT_TIMEOUT = 30.0
 DEFAULT_MAX_COMMENT_LENGTH = 4000
+DEFAULT_ATTACH_MAX_MB = 20.0
+ATTACH_MODES = ("none", "failed", "all")
+REPORT_MODES = ("live", "session")
+DURATION_UNITS = ("s", "ms")
 
 _TRUE = {"1", "true", "yes", "on"}
 _FALSE = {"0", "false", "no", "off"}
@@ -90,6 +95,106 @@ def add_options(parser: pytest.Parser) -> None:
         default=None,
         help="Fail the session on configuration, authentication or network errors",
     )
+    group.addoption(
+        "--testy-attach",
+        dest="testy_attach",
+        default=None,
+        metavar="none|failed|all",
+        help="Attach the failure report and testy.attach files to results (default none)",
+    )
+    group.addoption(
+        "--testy-attach-max-mb",
+        dest="testy_attach_max_mb",
+        default=None,
+        help=f"Skip attachments larger than this (default {DEFAULT_ATTACH_MAX_MB:g})",
+    )
+    group.addoption(
+        "--testy-only-plan",
+        dest="testy_only_plan",
+        action="store_true",
+        default=None,
+        help="Run only tests linked to cases of the plan (deselect the rest)",
+    )
+    group.addoption(
+        "--testy-rerun-failed",
+        dest="testy_rerun_failed",
+        action="store_true",
+        default=None,
+        help="Run only tests whose case's last status in the plan is Failed/Broken",
+    )
+    group.addoption(
+        "--testy-failed-statuses",
+        dest="testy_failed_statuses",
+        default=None,
+        metavar="NAME,NAME",
+        help="Status names counted as failed by --testy-rerun-failed (default Failed,Broken)",
+    )
+    group.addoption(
+        "--testy-no-ci-meta",
+        dest="testy_no_ci_meta",
+        action="store_true",
+        default=None,
+        help="Do not send CI metadata (build url, commit, branch...) in result attributes",
+    )
+    group.addoption(
+        "--testy-attr",
+        dest="testy_attr",
+        action="append",
+        default=None,
+        metavar="KEY=VALUE",
+        help="Extra result attribute (repeatable)",
+    )
+    group.addoption(
+        "--testy-report-mode",
+        dest="testy_report_mode",
+        default=None,
+        metavar="live|session",
+        help="live: send each case when done (default); session: send everything at the end",
+    )
+    group.addoption(
+        "--testy-run-name",
+        dest="testy_run_name",
+        default=None,
+        help="Report into the test run with this name (created if missing; TestY 2.2+). "
+        "Supports {plan}, {date}, {build}, {commit}, {branch}, {job}, {environment}",
+    )
+    group.addoption(
+        "--testy-run-id", dest="testy_run_id", default=None, help="Report into this test run id"
+    )
+    group.addoption(
+        "--testy-steps",
+        dest="testy_steps",
+        action="store_true",
+        default=None,
+        help="Send testy.step outcomes as steps_results (matched to the case's steps)",
+    )
+    group.addoption(
+        "--testy-send-duration",
+        dest="testy_send_duration",
+        action="store_true",
+        default=None,
+        help="Send execution_time (unit unverified: see --testy-duration-unit)",
+    )
+    group.addoption(
+        "--testy-duration-unit",
+        dest="testy_duration_unit",
+        default=None,
+        metavar="s|ms",
+        help="Unit of execution_time (default s)",
+    )
+    group.addoption(
+        "--testy-include-child-plans",
+        dest="testy_include_child_plans",
+        action="store_true",
+        default=None,
+        help="Also load tests of the plan's descendant plans",
+    )
+    group.addoption(
+        "--testy-allure-url",
+        dest="testy_allure_url",
+        default=None,
+        help="Link template added to comments when allure-pytest is active (e.g. {build})",
+    )
     _guard_duplicates(group)
     parser.addini("testy_url", "TestY base URL")
     parser.addini("testy_project_id", "TestY project id")
@@ -102,6 +207,21 @@ def add_options(parser: pytest.Parser) -> None:
     )
     parser.addini("testy_dry_run", "true/false")
     parser.addini("testy_strict", "true/false")
+    parser.addini("testy_attach", "none, failed or all")
+    parser.addini("testy_attach_max_mb", "Maximum attachment size in MB")
+    parser.addini("testy_only_plan", "true/false")
+    parser.addini("testy_rerun_failed", "true/false")
+    parser.addini("testy_failed_statuses", "Status names for --testy-rerun-failed (comma list)")
+    parser.addini("testy_ci_meta", "true/false (default true)")
+    parser.addini("testy_attrs", "Extra result attributes (key=value)", type="linelist")
+    parser.addini("testy_report_mode", "live or session")
+    parser.addini("testy_run_name", "Test run name template")
+    parser.addini("testy_run_id", "Test run id")
+    parser.addini("testy_steps", "true/false")
+    parser.addini("testy_send_duration", "true/false")
+    parser.addini("testy_duration_unit", "s or ms")
+    parser.addini("testy_include_child_plans", "true/false")
+    parser.addini("testy_allure_url", "Allure link template")
 
 
 def parse_bool(value: str, name: str) -> bool:
@@ -217,6 +337,21 @@ class PluginConfig:
     status_overrides: dict[str, str] = field(default_factory=dict)
     dry_run: bool = False
     strict: bool = False
+    attach: str = "none"
+    attach_max_bytes: int = int(DEFAULT_ATTACH_MAX_MB * 1024 * 1024)
+    only_plan: bool = False
+    rerun_failed: bool = False
+    failed_statuses: list[str] = field(default_factory=list)
+    ci_meta: bool = True
+    attrs: dict[str, str] = field(default_factory=dict)
+    report_mode: str = "live"
+    run_name: str = ""
+    run_id: int | None = None
+    steps: bool = False
+    send_duration: bool = False
+    duration_unit: str = "s"
+    include_child_plans: bool = False
+    allure_url: str = ""
 
     @property
     def auth_mode(self) -> str:
@@ -330,6 +465,85 @@ class PluginConfig:
         except ValueError as exc:
             errors.append(str(exc))
 
+        def flag(opt: str, env: str) -> bool:
+            return bool(attempt(opt, lambda: resolve_bool(config, environ, opt, env, opt)))
+
+        def choice(opt: str, env: str, allowed: tuple[str, ...], default: str) -> str:
+            raw = _pick(config, environ, opt, env, opt).lower()
+            if not raw:
+                return default
+            if raw not in allowed:
+                errors.append(f"{env} must be one of {', '.join(allowed)}, got {raw!r}")
+                return default
+            return raw
+
+        attach = choice("testy_attach", "TESTY_ATTACH", ATTACH_MODES, "none")
+        report_mode = choice("testy_report_mode", "TESTY_REPORT_MODE", REPORT_MODES, "live")
+        duration_unit = choice("testy_duration_unit", "TESTY_DURATION_UNIT", DURATION_UNITS, "s")
+        max_mb = DEFAULT_ATTACH_MAX_MB
+        mb_raw = _pick(
+            config, environ, "testy_attach_max_mb", "TESTY_ATTACH_MAX_MB", "testy_attach_max_mb"
+        )
+        if mb_raw:
+            try:
+                max_mb = float(mb_raw)
+                if max_mb <= 0:
+                    raise ValueError
+            except ValueError:
+                errors.append(f"TESTY_ATTACH_MAX_MB must be a positive number, got {mb_raw!r}")
+                max_mb = DEFAULT_ATTACH_MAX_MB
+
+        only_plan = flag("testy_only_plan", "TESTY_ONLY_PLAN")
+        rerun_failed = flag("testy_rerun_failed", "TESTY_RERUN_FAILED")
+        failed_raw = _pick(
+            config,
+            environ,
+            "testy_failed_statuses",
+            "TESTY_FAILED_STATUSES",
+            "testy_failed_statuses",
+        )
+        failed_statuses = [n.strip() for n in failed_raw.split(",") if n.strip()]
+        steps = flag("testy_steps", "TESTY_STEPS")
+        send_duration = flag("testy_send_duration", "TESTY_SEND_DURATION")
+        include_child_plans = flag("testy_include_child_plans", "TESTY_INCLUDE_CHILD_PLANS")
+
+        ci_meta = True
+        if config.getoption("testy_no_ci_meta", default=None):
+            ci_meta = False
+        else:
+            ci_raw = environ.get("TESTY_CI_META", "").strip() or _ini(config, "testy_ci_meta")
+            if ci_raw:
+                parsed_ci = attempt("ci_meta", lambda: parse_bool(ci_raw, "TESTY_CI_META"))
+                ci_meta = True if parsed_ci is None else parsed_ci
+
+        attrs: dict[str, str] = {}
+        try:
+            for entries in (
+                config.getini("testy_attrs") or [],
+                split_env_attrs(environ.get("TESTY_ATTRS", "")),
+                config.getoption("testy_attr", default=None) or [],
+            ):
+                attrs.update(parse_attrs(entries))
+        except ValueError as exc:
+            errors.append(str(exc))
+
+        run_name = _pick(config, environ, "testy_run_name", "TESTY_RUN_NAME", "testy_run_name")
+        run_id_raw = _pick(config, environ, "testy_run_id", "TESTY_RUN_ID", "testy_run_id")
+        run_id = None
+        if run_id_raw:
+            run_id = attempt("run_id", lambda: _parse_positive_int(run_id_raw, "TESTY_RUN_ID"))
+        if run_name and run_id_raw:
+            errors.append("use either --testy-run-name or --testy-run-id, not both")
+        allure_url = _pick(
+            config, environ, "testy_allure_url", "TESTY_ALLURE_URL", "testy_allure_url"
+        )
+        for label, template in (("run name", run_name), ("TESTY_ALLURE_URL", allure_url)):
+            if template:
+                try:
+                    render_template(template, {}, label)
+                except ValueError as exc:
+                    errors.append(str(exc))
+
         if not dry_run:
             if not url:
                 errors.append("TESTY_URL (or --testy-url) is required")
@@ -357,4 +571,19 @@ class PluginConfig:
             status_overrides=overrides,
             dry_run=dry_run,
             strict=strict,
+            attach=attach,
+            attach_max_bytes=int(max_mb * 1024 * 1024),
+            only_plan=only_plan,
+            rerun_failed=rerun_failed,
+            failed_statuses=failed_statuses,
+            ci_meta=ci_meta,
+            attrs=attrs,
+            report_mode=report_mode,
+            run_name=run_name,
+            run_id=run_id,
+            steps=steps,
+            send_duration=send_duration,
+            duration_unit=duration_unit,
+            include_child_plans=include_child_plans,
+            allure_url=allure_url,
         )

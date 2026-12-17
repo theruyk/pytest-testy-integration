@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -14,6 +15,8 @@ logger = logging.getLogger("pytest_testy")
 
 MAX_PAGES = 1000
 PAGE_SIZE = 1000
+#: Plan ids per ``/tests/?plan=`` request (keeps the URL short).
+PLAN_CHUNK = 50
 #: Only idempotent methods are retried on 429/5xx. POSTing results is never retried blindly.
 RETRY_METHODS = frozenset({"GET", "HEAD", "OPTIONS", "PUT", "DELETE"})
 RETRY_STATUSES = (429, 500, 502, 503, 504)
@@ -126,6 +129,8 @@ class TmsClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any = None,
+        data: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
         authenticated: bool = True,
         raise_on_redirect: bool = True,
     ) -> requests.Response:
@@ -136,6 +141,8 @@ class TmsClient:
                 url,
                 params=params,
                 json=json,
+                data=data,
+                files=files,
                 headers=self._auth_headers() if authenticated else None,
                 timeout=self.timeout,
                 allow_redirects=False,
@@ -175,13 +182,15 @@ class TmsClient:
         *,
         params: dict[str, Any] | None = None,
         json: Any = None,
+        data: dict[str, Any] | None = None,
+        files: dict[str, Any] | None = None,
     ) -> requests.Response:
         what = f"{method} {urlsplit(url).path}"
-        response = self._send(method, url, params=params, json=json)
+        response = self._send(method, url, params=params, json=json, data=data, files=files)
         if response.status_code in (401, 403) and self._access and self._username:
             logger.debug("access token rejected (%s), refreshing", response.status_code)
             self._reauthenticate()
-            response = self._send(method, url, params=params, json=json)
+            response = self._send(method, url, params=params, json=json, data=data, files=files)
         self._raise_for_status(response, what)
         return response
 
@@ -304,17 +313,95 @@ class TmsClient:
         items.error = f"{what}: more than {MAX_PAGES} pages"
         return items
 
-    def get_tests(self, project_id: int, plan_id: int) -> Paged:
-        rows = self.get_paginated(
-            "/api/v2/tests/",
-            {"project": project_id, "plan": plan_id, "page_size": PAGE_SIZE},
-        )
-        tests = Paged(r for r in rows if isinstance(r, dict))
-        tests.error, tests.total = rows.error, rows.total
+    def get_tests(
+        self,
+        project_id: int,
+        plan_ids: int | Sequence[int],
+        last_status: str | None = None,
+    ) -> Paged:
+        """Tests of one plan, or of several plans (``plan=1,2,3``, chunked when long).
+
+        ``last_status`` is the server-side filter (comma separated status ids, ``null`` for
+        never-run tests).
+        """
+        ids = [plan_ids] if isinstance(plan_ids, int) else list(plan_ids)
+        chunks = [ids[i : i + PLAN_CHUNK] for i in range(0, len(ids), PLAN_CHUNK)] or [[]]
+        tests = Paged()
+        for chunk in chunks:
+            params: dict[str, Any] = {
+                "project": project_id,
+                "plan": ",".join(str(p) for p in chunk),
+                "page_size": PAGE_SIZE,
+            }
+            if last_status:
+                params["last_status"] = last_status
+            rows = self.get_paginated("/api/v2/tests/", params)
+            tests.extend(r for r in rows if isinstance(r, dict))
+            if rows.error and not tests.error:
+                tests.error = rows.error
+            if rows.total is not None:
+                tests.total = (tests.total or 0) + rows.total
         return tests
+
+    def get_child_plans(self, project_id: int, parent_id: int) -> Paged:
+        """Direct children of a plan (``GET /testplans/?parent=``)."""
+        rows = self.get_paginated(
+            "/api/v2/testplans/",
+            {"project": project_id, "parent": parent_id, "page_size": PAGE_SIZE},
+        )
+        plans = Paged(r for r in rows if isinstance(r, dict))
+        plans.error, plans.total = rows.error, rows.total
+        return plans
 
     def get_statuses(self, project_id: int) -> Paged:
         return self.get_paginated("/api/v2/statuses/", {"project": project_id})
+
+    def get_case(self, case_id: int) -> dict[str, Any]:
+        data = self._json(
+            self._request("GET", self._url(f"/api/v2/cases/{case_id}/")), f"GET cases/{case_id}"
+        )
+        if not isinstance(data, dict):
+            raise ApiError(f"GET cases/{case_id}: unexpected response shape")
+        return data
+
+    def list_testruns(self, project_id: int) -> Paged:
+        rows = self.get_paginated(
+            "/api/v2/testrun/", {"project": project_id, "page_size": PAGE_SIZE}
+        )
+        runs = Paged(r for r in rows if isinstance(r, dict))
+        runs.error, runs.total = rows.error, rows.total
+        return runs
+
+    def get_testrun(self, run_id: int) -> dict[str, Any]:
+        data = self._json(
+            self._request("GET", self._url(f"/api/v2/testrun/{run_id}/")), f"GET testrun/{run_id}"
+        )
+        if not isinstance(data, dict):
+            raise ApiError(f"GET testrun/{run_id}: unexpected response shape")
+        return data
+
+    def create_testrun(self, body: dict[str, Any]) -> dict[str, Any]:
+        """``POST /testrun/``; with ``add_to_existing_run`` it extends a run of that name."""
+        response = self._request("POST", self._url("/api/v2/testrun/"), json=body)
+        data = self._json(response, "POST /api/v2/testrun/")
+        return data if isinstance(data, dict) else {}
+
+    def upload_attachment(
+        self, project_id: int, filename: str, content: bytes, mime: str
+    ) -> list[int]:
+        """Upload one file; returns the attachment ids. The MIME type is mandatory for TestY."""
+        response = self._request(
+            "POST",
+            self._url("/api/v2/attachments/"),
+            data={"project": str(project_id)},
+            files={"file": (filename, content, mime)},
+        )
+        data = self._json(response, "POST /api/v2/attachments/")
+        rows = data if isinstance(data, list) else [data]
+        ids = [int(r["id"]) for r in rows if isinstance(r, dict) and isinstance(r.get("id"), int)]
+        if not ids:
+            raise ApiError("POST /api/v2/attachments/: response has no attachment id")
+        return ids
 
     def post_result(
         self,
@@ -323,20 +410,40 @@ class TmsClient:
         status_id: int,
         comment: str,
         attributes: dict[str, Any] | None = None,
+        extra: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
+        """Create a result. ``extra`` holds optional fields (attachments, steps_results, ...).
+
+        On HTTP 400 nothing was created, so the request is retried with fewer optional
+        fields: first without ``attributes``, then without ``steps_results``/``execution_time``.
+        """
         body: dict[str, Any] = {"test": test_id, "status": status_id, "comment": comment}
+        body.update(extra or {})
         if attributes:
             body["attributes"] = attributes
         url = self._url("/api/v2/results/")
         params = {"project": project_id}
-        try:
-            response = self._request("POST", url, params=params, json=body)
-        except ApiError as exc:
-            if exc.status_code != 400 or not attributes:
-                raise
-            # Validation error: nothing was created, so a retry without `attributes` is safe.
-            self._warn("server rejected result `attributes`; sending without them")
-            del body["attributes"]
-            response = self._request("POST", url, params=params, json=body)
+        stages = [
+            ("attributes", ("attributes",), "server rejected result `attributes`"),
+            (
+                "optional",
+                ("steps_results", "execution_time"),
+                "server rejected `steps_results`/`execution_time`",
+            ),
+        ]
+        while True:
+            try:
+                response = self._request("POST", url, params=params, json=body)
+                break
+            except ApiError as exc:
+                if exc.status_code != 400:
+                    raise
+                stage = next(((n, k, m) for n, k, m in stages if any(f in body for f in k)), None)
+                if stage is None:
+                    raise
+                _, fields, message = stage
+                self._warn(f"{message}; sending without them")
+                for name in fields:
+                    body.pop(name, None)
         data = self._json(response, "POST /api/v2/results/")
         return data if isinstance(data, dict) else {}

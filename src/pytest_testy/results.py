@@ -8,6 +8,13 @@ from typing import Any, cast
 
 import pytest
 
+from pytest_testy.context import (
+    ATTACH_PROPERTY,
+    STEPS_PROPERTY,
+    AttachRecord,
+    StepRecord,
+    discard,
+)
 from pytest_testy.redact import Redactor, truncate
 from pytest_testy.status import SEVERITY
 
@@ -57,6 +64,32 @@ def ids_from_report(report: pytest.TestReport) -> tuple[int, ...]:
     return ()
 
 
+def full_text(report: pytest.TestReport) -> str:
+    """Untruncated failure text plus captured stdout/stderr/log sections of one phase report."""
+    parts: list[str] = []
+    text = str(getattr(report, "longreprtext", "") or report.longrepr or "").strip()
+    if text:
+        parts.append(text)
+    for title, content in getattr(report, "sections", ()) or ():
+        if str(content).strip():
+            parts.append(f"----- {title} -----\n{str(content).rstrip()}")
+    return "\n\n".join(parts)
+
+
+def _extras(report: pytest.TestReport) -> tuple[list[StepRecord], list[AttachRecord]]:
+    steps: list[StepRecord] = []
+    files: list[AttachRecord] = []
+    for name, value in getattr(report, "user_properties", ()):
+        try:
+            if name == STEPS_PROPERTY:
+                steps.extend(StepRecord.from_json(v) for v in cast(Iterable[Any], value))
+            elif name == ATTACH_PROPERTY:
+                files.extend(AttachRecord.from_json(v) for v in cast(Iterable[Any], value))
+        except (TypeError, ValueError):
+            continue  # a malformed property must never break reporting
+    return steps, files
+
+
 @dataclass
 class NodeRecord:
     nodeid: str
@@ -64,14 +97,23 @@ class NodeRecord:
     phases: dict[str, str] = field(default_factory=dict)
     details: dict[str, str] = field(default_factory=dict)
     duration: float = 0.0
+    steps: list[StepRecord] = field(default_factory=list)
+    files: list[AttachRecord] = field(default_factory=list)
+    texts: dict[str, str] = field(default_factory=dict)
 
     def reset(self) -> None:
         """Forget earlier attempts (a new setup report starts a fresh run of the same test)."""
         self.phases.clear()
         self.details.clear()
         self.duration = 0.0
+        self.steps.clear()
+        self.texts.clear()
+        for record in self.files:
+            discard(record)
+        self.files.clear()
 
-    def add(self, report: pytest.TestReport) -> None:
+    def add(self, report: pytest.TestReport, keep_text: str = "none") -> None:
+        """``keep_text``: ``none``, ``failed`` (non-passing phases) or ``all`` (every phase)."""
         when = report.when or "call"
         key = classify(report)
         self.phases[when] = key
@@ -80,6 +122,13 @@ class NodeRecord:
             self.details.pop(when, None)
         else:
             self.details[when] = describe(report, key)[:_DETAIL_LIMIT]
+        steps, files = _extras(report)
+        self.steps.extend(steps)
+        self.files.extend(files)
+        if keep_text == "all" or (keep_text == "failed" and key not in _PASSING):
+            text = full_text(report)
+            if text:
+                self.texts[when] = text
 
     @property
     def complete(self) -> bool:
@@ -121,8 +170,19 @@ def aggregate(records: Iterable[NodeRecord]) -> tuple[list[CaseResult], int]:
     return sorted(results, key=lambda r: r.case_id), incomplete
 
 
+def _step_line(step: StepRecord) -> str:
+    label = f"{step.index}. {step.name}" if step.index is not None else step.name
+    error = f" ({step.error})" if step.error else ""
+    return f"    step {label}: {step.status}{error}"
+
+
 def build_comment(
-    result: CaseResult, status_name: str, redactor: Redactor, limit: int, missing: int = 0
+    result: CaseResult,
+    status_name: str,
+    redactor: Redactor,
+    limit: int,
+    missing: int = 0,
+    footer: str = "",
 ) -> str:
     lines = [f"pytest: {status_name} ({len(result.nodes)} test(s) for case {result.case_id})"]
     if missing:
@@ -132,6 +192,9 @@ def build_comment(
         phase = node.worst_phase
         where = f" in {phase}" if node.key != "passed" and phase != "call" else ""
         lines.append(f"- {node.nodeid}: {node.key}{where} ({node.duration:.2f}s)")
+        lines.extend(_step_line(step) for step in node.steps)
+    if footer:
+        lines.append(footer)
     detail_blocks = []
     for node in result.nodes:
         if node.key in _PASSING:

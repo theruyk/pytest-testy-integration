@@ -8,6 +8,8 @@ from typing import Any
 import pytest
 import responses
 
+from tests.fake_testy import FakeServer, FakeTesty
+
 pytest_plugins = ["pytester"]
 
 BASE = "https://testy.example.com"
@@ -17,10 +19,22 @@ ID_TO_STATUS = {v: k for k, v in STATUS_IDS.items()}
 TOKEN = "tok-secret-123456"
 
 
+CI_ENV = {
+    "CI", "GITLAB_CI", "JENKINS_URL", "TEAMCITY_VERSION", "BUILD_URL", "BUILD_NUMBER", "BUILD_ID",
+    "JOB_NAME", "JOB_ID", "BRANCH_NAME", "COMMIT_SHA", "BUILD_VCS_NUMBER", "CHANGE_BRANCH",
+}  # fmt: skip
+CI_PREFIXES = ("GITHUB_", "CI_", "GIT_", "TEAMCITY_")
+
+
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch: pytest.MonkeyPatch) -> None:
     for name in list(os.environ):
-        if name.startswith("TESTY_") or name == "PYTEST_DISABLE_PLUGIN_AUTOLOAD":
+        if (
+            name.startswith("TESTY_")
+            or name == "PYTEST_DISABLE_PLUGIN_AUTOLOAD"
+            or name in CI_ENV
+            or name.startswith(CI_PREFIXES)
+        ):
             monkeypatch.delenv(name)
 
 
@@ -112,3 +126,25 @@ class Api:
 @pytest.fixture
 def api(rsps: responses.RequestsMock) -> Api:
     return Api(rsps)
+
+
+@pytest.fixture
+def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeServer]:
+    srv = FakeServer(FakeTesty()).start()
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("TESTY_URL", srv.url)
+    monkeypatch.setenv("TESTY_PROJECT_ID", "1")
+    yield srv
+    srv.stop()
+
+
+@pytest.fixture
+def token_auth(monkeypatch: pytest.MonkeyPatch, server: FakeServer) -> None:
+    monkeypatch.setenv("TESTY_TOKEN", server.state.api_token)
+
+
+@pytest.fixture
+def jwt_auth(monkeypatch: pytest.MonkeyPatch, server: FakeServer) -> None:
+    monkeypatch.setenv("TESTY_USERNAME", "user")
+    monkeypatch.setenv("TESTY_PASSWORD", "pass")

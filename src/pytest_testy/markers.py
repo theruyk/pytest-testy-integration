@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Callable, Iterable
+from contextlib import AbstractContextManager
 from typing import Any, TypeVar, cast
 
 import pytest
+
+from pytest_testy import context
 
 MARKER_NAME = "testy"
 
@@ -59,6 +63,19 @@ class _Testy:
             return cast(F, mark(obj))
 
         return decorator
+
+    def step(self, name: str | int, index: int | None = None) -> AbstractContextManager[None]:
+        """``with testy.step("Login"):`` records the step's outcome for the linked case."""
+        return context.step(name, index)
+
+    def attach(
+        self,
+        source: str | os.PathLike[str] | bytes | bytearray,
+        name: str | None = None,
+        mime: str | None = None,
+    ) -> None:
+        """Attach a file path or bytes to the current test's TestY result (see README)."""
+        context.attach(source, name, mime)
 
 
 testy = _Testy()

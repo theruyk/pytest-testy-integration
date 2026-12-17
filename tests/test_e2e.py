@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
 
-from tests.fake_testy import FakeServer, FakeTesty
+from tests.fake_testy import FakeServer
 
 SAMPLE = """
 import pytest
@@ -37,28 +36,6 @@ def test_ok():
     pass
 """
 ARGS = ("--testy", "--testy-plan=7")
-
-
-@pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeServer]:
-    srv = FakeServer(FakeTesty()).start()
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    monkeypatch.setenv("no_proxy", "127.0.0.1")
-    monkeypatch.setenv("TESTY_URL", srv.url)
-    monkeypatch.setenv("TESTY_PROJECT_ID", "1")
-    yield srv
-    srv.stop()
-
-
-@pytest.fixture
-def token_auth(monkeypatch: pytest.MonkeyPatch, server: FakeServer) -> None:
-    monkeypatch.setenv("TESTY_TOKEN", server.state.api_token)
-
-
-@pytest.fixture
-def jwt_auth(monkeypatch: pytest.MonkeyPatch, server: FakeServer) -> None:
-    monkeypatch.setenv("TESTY_USERNAME", "user")
-    monkeypatch.setenv("TESTY_PASSWORD", "pass")
 
 
 def by_test(server: FakeServer) -> dict[int, int]:
