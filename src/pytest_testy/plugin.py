@@ -13,7 +13,7 @@ import pytest
 from pytest_testy import context
 from pytest_testy.attach import Upload, build_uploads
 from pytest_testy.ci import detect_ci, render_template, sanitize_key, template_vars
-from pytest_testy.client import ApiError, AuthError, NetworkError, TmsClient
+from pytest_testy.client import ApiError, AuthError, NetworkError, ReadTimeout, TmsClient
 from pytest_testy.config import ConfigError, PluginConfig, add_options, build_environ, resolve_bool
 from pytest_testy.markers import ids_for_item, register_marker
 from pytest_testy.redact import Redactor, secrets_from_env
@@ -87,6 +87,10 @@ class ResultsPlugin:
         self.nodes: dict[str, NodeRecord] = {}
         self.expected: dict[int, set[str]] = {}
         self.done: set[str] = set()
+        self.rerunning: set[str] = set()
+        self.reported_nodes: dict[int, set[str]] = {}
+        self.stopped = False
+        self.read_timeouts = 0
         self.reported: set[int] = set()
         self.notes: list[str] = []
         self.suppressed = 0
@@ -128,6 +132,7 @@ class ResultsPlugin:
     # -- notes ---------------------------------------------------------------------
     def note(self, message: str) -> None:
         """Warning shown in the terminal summary (deduplicated and capped)."""
+        message = self.redactor.extended(self.client.secrets if self.client else ()).redact(message)
         if message in self.notes:
             return
         if len(self.notes) >= MAX_NOTES:
@@ -141,6 +146,7 @@ class ResultsPlugin:
                 self.note(warning)
 
     def _problem(self, message: str, strict: bool) -> None:
+        message = self.redactor.extended(self.client.secrets if self.client else ()).redact(message)
         if strict:
             raise pytest.UsageError(f"TestY: {message}")
         logger.warning("%s; TestY reporting disabled", message)
@@ -151,7 +157,8 @@ class ResultsPlugin:
     def _setup_problem(self, message: str) -> None:
         """An optional feature failed while preparing the run: note it, or fail when strict."""
         if self.cfg is not None and self.cfg.strict:
-            raise pytest.UsageError(f"TestY: {message}")
+            safe = self.redactor.extended(self.client.secrets if self.client else ())
+            raise pytest.UsageError(f"TestY: {safe.redact(message)}")
         self.note(message)
 
     def _feature_problem(self, message: str) -> None:
@@ -342,8 +349,11 @@ class ResultsPlugin:
         self.xdist = getattr(self.config.option, "dist", "no") != "no"
         if self.controller and self.active:
             self._check_legacy_module()
-            if self.xdist:
-                # The controller never collects; it cannot know whether anything is linked.
+            cfg = self.cfg
+            if self.xdist and cfg and (cfg.strict or cfg.only_plan or cfg.rerun_failed):
+                # The controller never collects, so it cannot know whether anything is linked.
+                # Strict runs fail fast and plan filtering needs the plan before the workers
+                # start; otherwise connecting waits for the first linked report (below).
                 self._connect()
 
     # -- collection / reporting ------------------------------------------------------
@@ -496,16 +506,30 @@ class ResultsPlugin:
             report.user_properties.extend(recorded)
 
     def pytest_runtest_logreport(self, report: pytest.TestReport) -> None:
-        if not (self.controller and self.active) or str(report.outcome) == "rerun":
+        if not (self.controller and self.active):
+            return
+        if str(report.outcome) == "rerun":
+            # pytest-rerunfailures logs the whole failed attempt (setup, call, teardown) before
+            # the next one: this attempt is not final, so its teardown must not flush the case.
+            self.rerunning.add(report.nodeid)
             return
         ids = ids_from_report(report)
         if not ids:
             return
+        if self.xdist and not self.connected:
+            self._connect()  # first linked test seen: only now is a login worthwhile
+            if not self.active:
+                return
         record = self.nodes.setdefault(report.nodeid, NodeRecord(report.nodeid, ids))
         if report.when == "setup":
             record.reset()  # a fresh attempt (reruns): drop stale phases and details
+            self.rerunning.discard(report.nodeid)
+            self.done.discard(report.nodeid)
         record.add(report, self.attach_mode)
-        if report.when == "teardown":
+        if not self.xdist:
+            for case_id in ids:  # markers added at run time (request.node.add_marker)
+                self.expected.setdefault(case_id, set()).add(report.nodeid)
+        if report.when == "teardown" and report.nodeid not in self.rerunning:
             self.done.add(report.nodeid)
             self._flush_ready(record)
 
@@ -518,7 +542,21 @@ class ResultsPlugin:
             return
         for case_id in record.case_ids:
             expected = self.expected.get(case_id)
-            if expected and expected <= self.done and case_id not in self.reported:
+            if (
+                case_id in self.reported
+                and record.nodeid not in self.reported_nodes.get(case_id, ())
+                and case_id in self.plan
+            ):
+                # A test linked this case at run time after it was reported: report it again
+                # (TestY keeps the latest result) instead of losing that outcome.
+                self.reported.discard(case_id)
+                self.note(f"case {case_id}: re-reported, {record.nodeid} linked it at run time")
+            ready = bool(
+                expected
+                and expected <= self.done
+                and all(n in self.nodes and self.nodes[n].complete for n in expected)
+            )
+            if expected and ready and case_id not in self.reported:
                 try:
                     self._dispatch(self._case_result(case_id), len(expected))
                 except Exception as exc:  # noqa: BLE001 - reporting must never break a test
@@ -563,7 +601,16 @@ class ResultsPlugin:
                 "not reported"
             )
             return
+        if self.stopped and not expected_total and res.key not in ("failed", "error"):
+            # xdist: the controller does not know how many tests a case has, and the run was
+            # stopped early (-x, Ctrl-C), so some of them may never have run.
+            self.reported.add(res.case_id)
+            self.partial.append(
+                f"case {res.case_id}: the run was stopped early; not reported as {res.key}"
+            )
+            return
         self.reported.add(res.case_id)
+        self.reported_nodes[res.case_id] = {n.nodeid for n in res.nodes}
         test_ids = self.plan.get(res.case_id)
         if not test_ids:
             self.unmatched.append(res.case_id)
@@ -603,6 +650,15 @@ class ResultsPlugin:
                 reply = self.client.post_result(
                     cfg.project_id, test_id, status_id, comment, attributes, body_extra
                 )
+            except ReadTimeout as exc:
+                # The POST may or may not have been processed: never resend it (duplicate), but
+                # one slow answer does not prove the server is gone. A second one trips.
+                self.read_timeouts += 1
+                if self.read_timeouts >= 2:
+                    self._abort(exc, len(test_ids) - index - 1)
+                    break
+                self.failed += 1
+                self.note(f"result not confirmed (read timeout, not resent): {exc}")
             except (NetworkError, AuthError) as exc:
                 self._abort(exc, len(test_ids) - index - 1)
                 break
@@ -610,6 +666,7 @@ class ResultsPlugin:
                 self.failed += 1
                 self.note(f"failed to send results: {exc}")
             else:
+                self.read_timeouts = 0
                 self.sent += 1
                 logger.info(
                     "TestY: case %s (test %s) -> %s",
@@ -740,6 +797,9 @@ class ResultsPlugin:
         cfg = self.cfg
         if not (self.controller and self.active and cfg):
             return
+        self.stopped = bool(
+            getattr(session, "shouldstop", False) or getattr(session, "shouldfail", False)
+        )
         try:
             self._finish(cfg)
         except Exception as exc:  # noqa: BLE001 - reporting must never crash the run
@@ -771,8 +831,8 @@ class ResultsPlugin:
     # -- summary -----------------------------------------------------------------------
     def pytest_terminal_summary(self, terminalreporter: pytest.TerminalReporter) -> None:
         cfg = self.cfg
-        if not (self.controller and (self.notes or self.nodes or not self.active)):
-            return
+        if not (self.controller and (self.notes or self.nodes)):
+            return  # nothing to say: no empty "TestY" separator
         tr = terminalreporter
         tr.write_sep("-", "TestY")
         for text in self.notes:

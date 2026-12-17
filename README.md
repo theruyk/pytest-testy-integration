@@ -71,6 +71,12 @@ environment variables win and `os.environ` is not modified.
 | Include child plans | `--testy-include-child-plans` | `TESTY_INCLUDE_CHILD_PLANS` | `testy_include_child_plans` |
 | Allure link template | `--testy-allure-url` | `TESTY_ALLURE_URL` | `testy_allure_url` |
 
+`.env` scope and precedence: CLI > real environment > ini > `.env` for `TESTY_URL` (the server that receives
+your token), and CLI > real environment > `.env` > ini for the other settings. The `.env` search goes up from
+the rootdir/test paths/cwd only as far as the first VCS root (`.git`/`.hg`), never into `$HOME` or above; without
+a VCS root only the starting directory itself is read. A `.env` planted outside the project therefore cannot
+redirect credentials.
+
 Credentials are read from the environment / `.env` only (no CLI flags, so they never reach shell
 history or `ps`). With `TESTY_TOKEN` no login request is made. With username/password the plugin logs
 in via JWT (`/api/token/`, refreshed on 401); only if the instance lacks JWT does it fall back to
@@ -290,6 +296,11 @@ pytest --testy --testy-plan=105
 | Единица длительности (`s`/`ms`) | `--testy-duration-unit` | `TESTY_DURATION_UNIT` | `testy_duration_unit` |
 | Вложенные планы | `--testy-include-child-plans` | `TESTY_INCLUDE_CHILD_PLANS` | `testy_include_child_plans` |
 | Шаблон ссылки на Allure | `--testy-allure-url` | `TESTY_ALLURE_URL` | `testy_allure_url` |
+
+Область и приоритет `.env`: для `TESTY_URL` (сервер, куда уходит токен) - CLI > реальное окружение > ini > `.env`,
+для остальных параметров - CLI > реальное окружение > `.env` > ini. Поиск `.env` идёт вверх от rootdir/путей тестов/cwd
+только до первого корня VCS (`.git`/`.hg`), никогда не заходит в `$HOME` и выше; без корня VCS читается только
+сама стартовая папка. Подброшенный вне проекта `.env` не сможет перенаправить учётные данные.
 
 Учётные данные читаются только из окружения / `.env` (флагов CLI нет, чтобы пароль не попал в историю
 shell и `ps`). С `TESTY_TOKEN` запрос логина не выполняется. С логином/паролем используется JWT

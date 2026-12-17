@@ -15,6 +15,14 @@ New opt-in features (defaults unchanged, except CI metadata, which is on by defa
 - `testy.step()` and `--testy-steps` (`steps_results`).
 - `--testy-send-duration` / `--testy-duration-unit` (unit unverified), `--testy-include-child-plans`,
   `--testy-allure-url`.
+- Fixes from the re-review (N1-N11): reruns (pytest-rerunfailures) no longer lose a case that shares tests;
+  runtime-added markers are aggregated (a late test re-reports the case); an early-stopped xdist run sends
+  no green verdicts; a hung server costs ~2 timeouts and is no longer reported as "legacy status ids";
+  secrets are redacted in notes/logs/error bodies; a transient 5xx/429 on `/api/token/` no longer creates a
+  persistent token; pagination keeps loaded rows, re-applies our filters, detects ignored `page` and
+  de-duplicates; `-p testy_plugin` with a 1.x copy gives a clear error; `.env` search is bounded by the VCS
+  root and `TESTY_URL` from `.env` ranks below ini; rejected `attributes` are not resent; no empty `TestY`
+  summary and no login under xdist when nothing is linked; one read timeout no longer trips the breaker.
 - `post_result` now degrades in stages on HTTP 400: without `attributes`, then without
   `steps_results`/`execution_time`.
 

@@ -56,6 +56,7 @@ def _guard_duplicates(group: pytest.OptionGroup) -> None:
 
 def add_options(parser: pytest.Parser) -> None:
     group = parser.getgroup("testy", "TestY TMS integration")
+    _guard_duplicates(group)  # before the first addoption: `-p testy_plugin` loads a 1.x copy first
     group.addoption("--testy", action="store_true", default=False, help="Report results to TestY")
     group.addoption("--testy-plan", dest="testy_plan", default=None, help="TestY test plan id")
     group.addoption("--testy-url", dest="testy_url", default=None, help="TestY base URL")
@@ -195,7 +196,6 @@ def add_options(parser: pytest.Parser) -> None:
         default=None,
         help="Link template added to comments when allure-pytest is active (e.g. {build})",
     )
-    _guard_duplicates(group)
     parser.addini("testy_url", "TestY base URL")
     parser.addini("testy_project_id", "TestY project id")
     parser.addini("testy_plan", "TestY test plan id")
@@ -270,18 +270,42 @@ def _search_roots(config: pytest.Config) -> list[Path]:
     return list(dict.fromkeys(roots))
 
 
+def _project_dirs(start: Path) -> list[Path]:
+    """Directories whose ``.env`` may be used for ``start``: upward to the first VCS root.
+
+    Never beyond a VCS root (``.git``/``.hg``) and never ``$HOME`` or above, so a ``.env``
+    planted in ``/tmp`` or the home directory cannot reconfigure a project. Without any VCS
+    root only ``start`` itself counts.
+    """
+    home = Path.home()
+    chain: list[Path] = []
+    for directory in (start, *start.parents):
+        if directory == home:
+            return chain or [start]
+        chain.append(directory)
+        if (directory / ".git").exists() or (directory / ".hg").exists():
+            return chain
+    return [start]
+
+
 def find_dotenv(config: pytest.Config) -> tuple[Path | None, list[Path]]:
-    """First ``.env`` found walking upward from rootdir, test paths, then cwd.
+    """First ``.env`` found walking upward from rootdir, test paths, then cwd (bounded, see above).
 
     Returns (file or None, the directories the search started from).
     """
     roots = _search_roots(config)
     for root in roots:
-        for directory in (root, *root.parents):
+        for directory in _project_dirs(root):
             candidate = directory / ".env"
             if candidate.is_file():
                 return candidate, roots
     return None, roots
+
+
+class Environ(dict[str, str]):
+    """``os.environ`` merged over ``.env``; ``from_dotenv`` lists keys only the ``.env`` set."""
+
+    from_dotenv: frozenset[str] = frozenset()
 
 
 def build_environ(config: pytest.Config) -> tuple[dict[str, str], str]:
@@ -294,7 +318,9 @@ def build_environ(config: pytest.Config) -> tuple[dict[str, str], str]:
         searched = ", ".join(str(r) for r in roots)
         return dict(os.environ), f".env: none found searching upward from {searched}"
     values = {k: v for k, v in dotenv_values(found).items() if v is not None}
-    return {**values, **os.environ}, f".env: loaded {found}"
+    merged = Environ({**values, **os.environ})
+    merged.from_dotenv = frozenset(k for k in values if k not in os.environ)
+    return merged, f".env: loaded {found}"
 
 
 def _parse_positive_int(value: str, name: str) -> int:
@@ -390,7 +416,14 @@ class PluginConfig:
             )
         )
 
-        url = _pick(config, environ, "testy_url", "TESTY_URL", "testy_url").rstrip("/")
+        # The server URL decides where the token is sent: a value from a `.env` file ranks below
+        # the project's own ini, so a stray `.env` can never redirect credentials.
+        dotenv_keys: frozenset[str] = getattr(environ, "from_dotenv", frozenset())
+        url_env = {k: v for k, v in environ.items() if k not in dotenv_keys or k != "TESTY_URL"}
+        url = _pick(config, url_env, "testy_url", "TESTY_URL", "testy_url")
+        if not url:
+            url = environ.get("TESTY_URL", "").strip()
+        url = url.rstrip("/")
         project_raw = _pick(
             config, environ, "testy_project", "TESTY_PROJECT_ID", "testy_project_id"
         )

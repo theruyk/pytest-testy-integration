@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 
-from pytest_testy.client import ApiError, Paged, TmsClient
+from pytest_testy.client import ApiError, AuthError, NetworkError, Paged, TmsClient
 
 logger = logging.getLogger("pytest_testy")
 
@@ -68,7 +68,11 @@ class StatusResolver:
         reason = ""
         try:
             rows = client.get_statuses(project_id)
+        except (NetworkError, AuthError):
+            raise  # an unreachable or hostile server is not "an old TestY": do not guess ids
         except ApiError as exc:
+            if exc.status_code not in (None, 200, 404, 405):
+                raise
             reason = str(exc)
             rows = Paged()
         ids = {

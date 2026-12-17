@@ -5,11 +5,13 @@ from __future__ import annotations
 import logging
 from collections.abc import Sequence
 from typing import Any
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+from pytest_testy.redact import Redactor
 
 logger = logging.getLogger("pytest_testy")
 
@@ -36,6 +38,10 @@ class NetworkError(ApiError):
     """Connection-level failure (refused, DNS, timeout): the server is likely unreachable."""
 
 
+class ReadTimeout(NetworkError):
+    """The server accepted the connection but did not answer in time (it may have processed it)."""
+
+
 class Paged(list[Any]):
     """Rows loaded by :meth:`TmsClient.get_paginated`.
 
@@ -47,11 +53,23 @@ class Paged(list[Any]):
     total: int | None = None
 
 
+def _canonical(query: dict[str, Any]) -> tuple[tuple[str, str], ...]:
+    """Order- and duplicate-insensitive form of a query, to spot repeated pages."""
+    pairs: set[tuple[str, str]] = set()
+    for key, value in query.items():
+        for item in value if isinstance(value, list) else [value]:
+            pairs.add((str(key), str(item)))
+    return tuple(sorted(pairs))
+
+
 def build_session(retries: int, backoff: float) -> requests.Session:
     """Session for idempotent requests: retried with backoff on connect errors and 429/5xx."""
     session = requests.Session()
     retry = Retry(
         total=retries,
+        # A hung server must not cost many timeouts: one retry per failure kind at most.
+        connect=min(retries, 1),
+        read=min(retries, 1),
         backoff_factor=backoff,
         status_forcelist=RETRY_STATUSES,
         allowed_methods=RETRY_METHODS,
@@ -83,7 +101,7 @@ class TmsClient:
         password: str | None = None,
         verify: bool | str = True,
         timeout: float = 30.0,
-        retries: int = 3,
+        retries: int = 2,
         backoff: float = 0.5,
         session: requests.Session | None = None,
     ) -> None:
@@ -99,11 +117,13 @@ class TmsClient:
         self.post_session = session or build_post_session()
         #: Human-readable warnings (deduplicated) for the terminal summary.
         self.warnings: list[str] = []
+        #: Optional result fields the server rejected (400) and accepted without: not resent.
+        self._dropped_fields: set[str] = set()
 
     def _warn(self, message: str) -> None:
         if message not in self.warnings:
             self.warnings.append(message)
-            logger.warning("TestY: %s", message)
+            logger.warning("TestY: %s", Redactor(self.secrets).redact(message))
 
     # -- secrets -----------------------------------------------------------------
     @property
@@ -148,6 +168,10 @@ class TmsClient:
                 allow_redirects=False,
                 verify=self.verify,
             )
+        except requests.ReadTimeout as exc:
+            raise ReadTimeout(
+                f"{method} {urlsplit(url).path}: {type(exc).__name__}: {exc}"
+            ) from exc
         except (requests.ConnectionError, requests.Timeout) as exc:
             raise NetworkError(
                 f"{method} {urlsplit(url).path}: {type(exc).__name__}: {exc}"
@@ -164,12 +188,11 @@ class TmsClient:
             )
         return response
 
-    @staticmethod
-    def _raise_for_status(response: requests.Response, what: str) -> None:
+    def _raise_for_status(self, response: requests.Response, what: str) -> None:
         code = response.status_code
         if code < 400:
             return
-        body = response.text[:200].replace("\n", " ")
+        body = Redactor(self.secrets).redact(response.text[:200].replace("\n", " "))
         message = f"{what}: HTTP {code} {body}".rstrip()
         if code in (401, 403):
             raise AuthError(message, code)
@@ -222,6 +245,12 @@ class TmsClient:
         )
         if response.status_code == 401:
             raise AuthError("POST /api/token/: invalid username or password", 401)
+        if response.status_code == 429 or response.status_code >= 500:
+            # A transient server problem is not "no JWT here": do not mint a persistent token.
+            raise NetworkError(
+                f"POST /api/token/: HTTP {response.status_code} (server problem, try again later)",
+                response.status_code,
+            )
         if response.status_code == 200:
             try:
                 data = response.json()
@@ -276,40 +305,47 @@ class TmsClient:
         with ``error`` set.
         """
         first_url = self._url(path)
-        url = first_url
-        query: dict[str, Any] | None = dict(params or {})
-        seen: set[str] = set()
+        base_params = dict(params or {})
+        query: dict[str, Any] = dict(base_params)
+        seen: set[tuple[tuple[str, str], ...]] = {_canonical(query)}
         items = Paged()
         what = f"GET {path}"
         for page_no in range(MAX_PAGES):
             try:
-                data = self._json(self._request("GET", url, params=query), what)
-                if isinstance(data, list):
-                    items.extend(data)
-                    return items
-                if not isinstance(data, dict):
-                    raise ApiError(f"{what}: unexpected response shape")
-                rows = data.get("results") or []
-                links = data.get("links")
-                nxt = (links.get("next") if isinstance(links, dict) else None) or data.get("next")
-                next_query = urlsplit(str(nxt)).query if nxt else ""
-                if nxt and not next_query:
-                    raise ApiError(f"{what}: pagination link without a query string")
+                data = self._json(self._request("GET", first_url, params=query), what)
             except ApiError as exc:
                 if page_no == 0:
                     raise
                 items.error = str(exc)
                 return items
-            items.extend(rows)
+            if isinstance(data, list):
+                items.extend(data)
+                return items
+            if not isinstance(data, dict):
+                error = ApiError(f"{what}: unexpected response shape")
+                if page_no == 0:
+                    raise error
+                items.error = str(error)
+                return items
+            items.extend(data.get("results") or [])  # keep what was loaded, whatever follows
             if isinstance(data.get("count"), int):
                 items.total = data["count"]
+            links = data.get("links")
+            nxt = (links.get("next") if isinstance(links, dict) else None) or data.get("next")
             if not nxt:
                 return items
-            if next_query in seen:
+            next_query = urlsplit(str(nxt)).query
+            if not next_query:
+                items.error = f"{what}: pagination link without a query string"
+                return items
+            # Our own filters win over whatever the (possibly proxied) link carries.
+            query = parse_qs(next_query)
+            query.update({k: v for k, v in base_params.items() if k != "page"})
+            key = _canonical(query)
+            if key in seen:
                 items.error = f"{what}: pagination loop detected"
                 return items
-            seen.add(next_query)
-            url, query = f"{first_url}?{next_query}", None
+            seen.add(key)
         items.error = f"{what}: more than {MAX_PAGES} pages"
         return items
 
@@ -327,6 +363,7 @@ class TmsClient:
         ids = [plan_ids] if isinstance(plan_ids, int) else list(plan_ids)
         chunks = [ids[i : i + PLAN_CHUNK] for i in range(0, len(ids), PLAN_CHUNK)] or [[]]
         tests = Paged()
+        seen_ids: set[Any] = set()
         for chunk in chunks:
             params: dict[str, Any] = {
                 "project": project_id,
@@ -336,7 +373,15 @@ class TmsClient:
             if last_status:
                 params["last_status"] = last_status
             rows = self.get_paginated("/api/v2/tests/", params)
-            tests.extend(r for r in rows if isinstance(r, dict))
+            for row in rows:
+                if not isinstance(row, dict):
+                    continue
+                key = row.get("id")
+                if key is not None:
+                    if key in seen_ids:
+                        continue
+                    seen_ids.add(key)
+                tests.append(row)
             if rows.error and not tests.error:
                 tests.error = rows.error
             if rows.total is not None:
@@ -421,6 +466,8 @@ class TmsClient:
         body.update(extra or {})
         if attributes:
             body["attributes"] = attributes
+        for name in self._dropped_fields:  # the server already refused these this session
+            body.pop(name, None)
         url = self._url("/api/v2/results/")
         params = {"project": project_id}
         stages = [
@@ -431,9 +478,11 @@ class TmsClient:
                 "server rejected `steps_results`/`execution_time`",
             ),
         ]
+        dropped_now: list[str] = []
         while True:
             try:
                 response = self._request("POST", url, params=params, json=body)
+                self._dropped_fields.update(dropped_now)  # it worked without them: remember
                 break
             except ApiError as exc:
                 if exc.status_code != 400:
@@ -444,6 +493,7 @@ class TmsClient:
                 _, fields, message = stage
                 self._warn(f"{message}; sending without them")
                 for name in fields:
-                    body.pop(name, None)
+                    if body.pop(name, None) is not None:
+                        dropped_now.append(name)
         data = self._json(response, "POST /api/v2/results/")
         return data if isinstance(data, dict) else {}

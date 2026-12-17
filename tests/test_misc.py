@@ -191,7 +191,7 @@ def test_child_plan_listing_ignoring_parent_filter_is_not_trusted(
 def test_tests_for_many_plans_are_chunked(rsps: responses.RequestsMock) -> None:
     rsps.add(responses.GET, f"{BASE}/api/v2/tests/", json=[{"id": 1, "case": 1}])
     tests = TmsClient(BASE, token="t").get_tests(1, list(range(1, 121)))
-    assert len(rsps.calls) == 3 and len(tests) == 3
+    assert len(rsps.calls) == 3 and len(tests) == 1  # same row id in every chunk: de-duplicated
     first = rsps.calls[0].request.url
     assert "plan=1%2C2%2C3" in first and "last_status" not in first
 

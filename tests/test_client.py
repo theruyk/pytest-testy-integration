@@ -97,7 +97,6 @@ def test_bad_jwt_credentials(rsps: responses.RequestsMock) -> None:
         {"status": 200, "body": "<html>login</html>", "content_type": "text/html"},
         {"status": 400, "json": {"detail": "x"}},
         {"status": 403, "json": {}},
-        {"status": 500, "json": {}},
     ],
 )
 def test_login_falls_back_to_obtain_on_any_non_success(
@@ -190,7 +189,7 @@ def test_next_link_host_scheme_and_path_are_ignored(
     assert [t["id"] for t in tests] == [1, 2] and tests.error is None
     urls = [c.request.url for c in rsps.calls]
     assert all(u.startswith(f"{BASE}/api/v2/tests/?") for u in urls)
-    assert urls[1].endswith("page=2")
+    assert "page=2" in urls[1] and "project=1" in urls[1] and "plan=2" in urls[1]
 
 
 def test_next_query_is_appended_to_our_subpath_url(rsps: responses.RequestsMock) -> None:
@@ -201,7 +200,9 @@ def test_next_query_is_appended_to_our_subpath_url(rsps: responses.RequestsMock)
     )
     rsps.add(responses.GET, f"{BASE}/testy/api/v2/tests/", json=page([2], None))
     TmsClient(f"{BASE}/testy", token="t").get_tests(1, 2)
-    assert rsps.calls[1].request.url == f"{BASE}/testy/api/v2/tests/?page=2&plan=2"
+    assert rsps.calls[1].request.url == (
+        f"{BASE}/testy/api/v2/tests/?page=2&plan=2&project=1&page_size=1000"
+    )
 
 
 def test_partial_pagination_keeps_loaded_rows(rsps: responses.RequestsMock) -> None:
@@ -223,7 +224,7 @@ def test_first_page_failure_still_raises(rsps: responses.RequestsMock) -> None:
 def test_pagination_loop_detected(rsps: responses.RequestsMock) -> None:
     url = f"{BASE}/api/v2/tests/?page=2"
     rsps.add(responses.GET, f"{BASE}/api/v2/tests/", json=page([1], url))
-    rsps.add(responses.GET, url, json=page([2], url))
+    rsps.add(responses.GET, f"{BASE}/api/v2/tests/", json=page([2], url))
     tests = TmsClient(BASE, token="t").get_tests(1, 2)
     assert [t["id"] for t in tests] == [1, 2]
     assert tests.error and "loop" in tests.error
@@ -284,7 +285,7 @@ def test_post_has_no_urllib3_retries_at_all() -> None:
     client = TmsClient(BASE, token="t")
     retry = client.post_session.get_adapter(BASE).max_retries
     assert retry.total == 0 and retry.connect == 0
-    assert client.session.get_adapter(BASE).max_retries.total == 3
+    assert client.session.get_adapter(BASE).max_retries.total == 2
 
 
 def test_connection_errors_are_network_errors(rsps: responses.RequestsMock) -> None:
