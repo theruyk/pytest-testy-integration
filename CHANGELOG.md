@@ -1,5 +1,23 @@
 # Changelog
 
+## 2.1.0
+
+New opt-in features (defaults unchanged, except CI metadata, which is on by default):
+
+- `--testy-attach=none|failed|all`, `testy_attach` fixture and `testy.attach()`: failure report and user files
+  as TestY attachments (`--testy-attach-max-mb`).
+- `--testy-only-plan`, `--testy-rerun-failed`, `--testy-failed-statuses`: deselect by plan / last status
+  (xdist: the controller passes the allowed cases to workers).
+- CI metadata in result attributes (GitHub Actions, GitLab CI, Jenkins, TeamCity, generic); `--testy-no-ci-meta`,
+  `--testy-attr key=value` / `TESTY_ATTRS`.
+- `--testy-report-mode=live|session`.
+- Test runs (TestY 2.2+): `--testy-run-name` (template) and `--testy-run-id`; plan tests are added to the run.
+- `testy.step()` and `--testy-steps` (`steps_results`).
+- `--testy-send-duration` / `--testy-duration-unit` (unit unverified), `--testy-include-child-plans`,
+  `--testy-allure-url`.
+- `post_result` now degrades in stages on HTTP 400: without `attributes`, then without
+  `steps_results`/`execution_time`.
+
 ## 2.0.0
 
 Complete rewrite as an installable package (`src/pytest_testy`, entry point `pytest11`).

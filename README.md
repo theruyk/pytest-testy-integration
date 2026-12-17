@@ -55,6 +55,21 @@ environment variables win and `os.environ` is not modified.
 | Status overrides | `--testy-status key=Name` (repeatable) | `TESTY_STATUS_MAP=key=Name,...` | `testy_status_map` (lines) |
 | Dry run | `--testy-dry-run` | `TESTY_DRY_RUN` | `testy_dry_run` |
 | Strict | `--testy-strict` | `TESTY_STRICT` | `testy_strict` |
+| Attachments (`none`/`failed`/`all`, default `none`) | `--testy-attach` | `TESTY_ATTACH` | `testy_attach` |
+| Attachment size cap, MB (20) | `--testy-attach-max-mb` | `TESTY_ATTACH_MAX_MB` | `testy_attach_max_mb` |
+| Run only plan tests | `--testy-only-plan` | `TESTY_ONLY_PLAN` | `testy_only_plan` |
+| Run only last-failed tests | `--testy-rerun-failed` | `TESTY_RERUN_FAILED` | `testy_rerun_failed` |
+| Statuses counted as failed (`Failed,Broken`) | `--testy-failed-statuses A,B` | `TESTY_FAILED_STATUSES` | `testy_failed_statuses` |
+| No CI metadata | `--testy-no-ci-meta` | `TESTY_CI_META=false` | `testy_ci_meta` |
+| Extra attributes | `--testy-attr key=value` (repeatable) | `TESTY_ATTRS=k=v,k2=v2` | `testy_attrs` (lines) |
+| Report mode (`live`/`session`) | `--testy-report-mode` | `TESTY_REPORT_MODE` | `testy_report_mode` |
+| Test run by name (template) | `--testy-run-name` | `TESTY_RUN_NAME` | `testy_run_name` |
+| Test run by id | `--testy-run-id` | `TESTY_RUN_ID` | `testy_run_id` |
+| Step results | `--testy-steps` | `TESTY_STEPS` | `testy_steps` |
+| Send `execution_time` | `--testy-send-duration` | `TESTY_SEND_DURATION` | `testy_send_duration` |
+| Duration unit (`s`/`ms`) | `--testy-duration-unit` | `TESTY_DURATION_UNIT` | `testy_duration_unit` |
+| Include child plans | `--testy-include-child-plans` | `TESTY_INCLUDE_CHILD_PLANS` | `testy_include_child_plans` |
+| Allure link template | `--testy-allure-url` | `TESTY_ALLURE_URL` | `testy_allure_url` |
 
 Credentials are read from the environment / `.env` only (no CLI flags, so they never reach shell
 history or `ps`). With `TESTY_TOKEN` no login request is made. With username/password the plugin logs
@@ -88,7 +103,7 @@ failures are sent with a "N of M linked tests did not run" note, other outcomes 
 several tests, one marker on a class) are combined; the worst outcome wins in the order
 `failed > error > skipped > xfailed > xpassed > passed`. Setup, call and teardown of one test are
 combined the same way. The comment lists every pytest node id with its outcome and duration, followed
-by failure details; `attributes` carries `{"pytest_nodeids": [...]}`. `execution_time` is not sent.
+by failure details; `attributes` carries `{"pytest_nodeids": [...]}` and CI metadata. `execution_time` is only sent with `--testy-send-duration`.
 Only the final attempt of rerun tests (pytest-rerunfailures) counts. Case ids missing from the plan are listed
 in the terminal summary.
 
@@ -96,6 +111,73 @@ in the terminal summary.
 
 Only the controller process authenticates and sends; workers only tag their reports. `-n N` therefore
 yields exactly one result per case.
+
+## Extra features
+
+All of these are opt-in unless noted; any failing API call (for example a 404 on an older TestY) becomes
+a warning in the summary and the results are still reported without that feature. `--testy-strict`
+turns such problems into errors (exit 4 during setup, exit 1 after sending).
+
+**Attachments** (`--testy-attach=failed|all`). Per case, a text file with the redacted, untruncated failure
+report (traceback plus captured stdout/stderr/log) is uploaded to `/api/v2/attachments/` and linked to
+the result. Files you add yourself are uploaded with it: the `testy_attach` fixture or
+`testy.attach(path_or_bytes, name=None, mime=None)` (`from pytest_testy import testy`). `failed` means
+failed/broken cases only. A MIME type is always sent (guessed, else `application/octet-stream`); files over
+`--testy-attach-max-mb` are skipped with a note; text files are redacted. Under xdist, workers hand file
+paths (bytes are copied to a temp file) to the controller, which uploads and deletes the temp files.
+Screenshot on failure (Appium/Selenium), `conftest.py`:
+
+```python
+import pytest
+from pytest_testy import testy
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    report = outcome.get_result()
+    driver = item.funcargs.get("driver")
+    if report.when == "call" and report.failed and driver:
+        testy.attach(driver.get_screenshot_as_png(), name="screenshot.png", mime="image/png")
+        testy.attach(driver.page_source.encode(), name="page.xml", mime="text/xml")
+```
+
+**Plan filtering.** `--testy-only-plan` deselects tests whose case ids are not in the plan (unlinked tests
+too). `--testy-rerun-failed` keeps only tests whose case's `last_status` is in the failed set (default the
+`Failed` and `Broken` statuses, or `--testy-failed-statuses`); it uses `last_status` from the plan rows and
+falls back to the server filter `tests/?last_status=` if rows do not carry it. If the plan cannot be
+(fully) loaded, everything runs and a note is shown. Under xdist the controller fetches the plan once and
+passes the allowed case ids to the workers through `workerinput` (`pytest_configure_node`); workers never
+use the network.
+
+**CI metadata** (on by default, `--testy-no-ci-meta` disables). From environment variables only (never
+tokens) for GitHub Actions, GitLab CI, Jenkins and TeamCity (best effort), with a generic fallback
+(`CI`, `BUILD_URL`, `GIT_COMMIT`, ...): `ci_provider`, `ci_build_url`, `ci_job_id`, `ci_pipeline_id`,
+`ci_commit_sha`, `ci_branch`, `ci_environment` (`TESTY_ENVIRONMENT` or `CI_ENVIRONMENT_NAME`) are added to
+result `attributes`, plus your `--testy-attr key=value` pairs. Commas in keys are replaced by `_`, values
+are redacted. If the server rejects `attributes`, they are dropped for that result with a warning.
+Projects with *required* result attributes need the attribute to be supplied here.
+
+**Report mode.** `--testy-report-mode=session` sends everything at session end; `live` (default) sends
+each case when its tests are done.
+
+**Test runs** (TestY 2.2+). `--testy-run-name "Nightly {date} #{build}"` finds the run by exact name in the
+project (client-side match over `GET /api/v2/testrun/?project=`) or creates it; `--testy-run-id N` uses an
+existing run. Templates support `{plan}`, `{date}`, `{build}`, `{build_url}`, `{job}`, `{commit}`,
+`{branch}`, `{environment}`. The plan's tests are added to the run (`included_tests`, `add_to_existing_run`),
+as TestY otherwise leaves results unattached; `run_id` is sent with every result.
+
+**Steps.** `with testy.step("Login"): ...` records pass/fail (with the exception) of each step; the
+steps are listed in the comment. `--testy-steps` also sends `steps_results`: the case is fetched once
+(`GET /api/v2/cases/{id}/`) and steps are matched by name (case-insensitive, trimmed) or by 1-based index
+(`testy.step(2)` / `testy.step("Login", index=2)`); unmatched steps produce a note, steps that never ran are
+omitted.
+
+**Misc.** `--testy-send-duration` sends the summed duration as integer `execution_time` (at least 1) in
+`--testy-duration-unit` (`s` default or `ms`); **the unit is not verified against TestY: check your UI.**
+`--testy-include-child-plans` loads tests of all descendant plans (recursive, cycle and depth guards).
+With allure-pytest active (`--alluredir`), `--testy-allure-url "https://ci/allure/{build}/"` adds a link
+to the comment.
 
 ## Dry run and strict mode
 
@@ -193,6 +275,21 @@ pytest --testy --testy-plan=105
 | Переопределение статусов | `--testy-status key=Name` (повторяемый) | `TESTY_STATUS_MAP=key=Name,...` | `testy_status_map` (строки) |
 | Dry run | `--testy-dry-run` | `TESTY_DRY_RUN` | `testy_dry_run` |
 | Strict | `--testy-strict` | `TESTY_STRICT` | `testy_strict` |
+| Вложения (`none`/`failed`/`all`, по умолчанию `none`) | `--testy-attach` | `TESTY_ATTACH` | `testy_attach` |
+| Лимит размера вложения, МБ (20) | `--testy-attach-max-mb` | `TESTY_ATTACH_MAX_MB` | `testy_attach_max_mb` |
+| Запускать только тесты плана | `--testy-only-plan` | `TESTY_ONLY_PLAN` | `testy_only_plan` |
+| Запускать только упавшие в прошлый раз | `--testy-rerun-failed` | `TESTY_RERUN_FAILED` | `testy_rerun_failed` |
+| Статусы "упавших" (`Failed,Broken`) | `--testy-failed-statuses A,B` | `TESTY_FAILED_STATUSES` | `testy_failed_statuses` |
+| Без CI-метаданных | `--testy-no-ci-meta` | `TESTY_CI_META=false` | `testy_ci_meta` |
+| Доп. атрибуты | `--testy-attr key=value` (повторяемый) | `TESTY_ATTRS=k=v,k2=v2` | `testy_attrs` (строки) |
+| Режим отправки (`live`/`session`) | `--testy-report-mode` | `TESTY_REPORT_MODE` | `testy_report_mode` |
+| Тест-ран по имени (шаблон) | `--testy-run-name` | `TESTY_RUN_NAME` | `testy_run_name` |
+| Тест-ран по id | `--testy-run-id` | `TESTY_RUN_ID` | `testy_run_id` |
+| Результаты шагов | `--testy-steps` | `TESTY_STEPS` | `testy_steps` |
+| Отправлять `execution_time` | `--testy-send-duration` | `TESTY_SEND_DURATION` | `testy_send_duration` |
+| Единица длительности (`s`/`ms`) | `--testy-duration-unit` | `TESTY_DURATION_UNIT` | `testy_duration_unit` |
+| Вложенные планы | `--testy-include-child-plans` | `TESTY_INCLUDE_CHILD_PLANS` | `testy_include_child_plans` |
+| Шаблон ссылки на Allure | `--testy-allure-url` | `TESTY_ALLURE_URL` | `testy_allure_url` |
 
 Учётные данные читаются только из окружения / `.env` (флагов CLI нет, чтобы пароль не попал в историю
 shell и `ps`). С `TESTY_TOKEN` запрос логина не выполняется. С логином/паролем используется JWT
@@ -233,6 +330,57 @@ shell и `ps`). С `TESTY_TOKEN` запрос логина не выполняе
 
 Авторизуется и отправляет результаты только контроллер; воркеры лишь помечают отчёты. При `-n N`
 на каждый кейс уходит ровно один результат.
+
+## Дополнительные возможности
+
+Всё это включается явно (если не сказано иное); любая ошибка API (например, 404 на старом TestY)
+превращается в предупреждение в сводке, а результаты отправляются без этой функции. `--testy-strict`
+делает такие проблемы ошибками (код 4 при подготовке, код 1 после отправки).
+
+**Вложения** (`--testy-attach=failed|all`). Для кейса загружается текстовый файл с полным отчётом об
+ошибке (traceback и перехваченные stdout/stderr/log) без обрезки и с маскировкой секретов, и привязывается
+к результату. Свои файлы: фикстура `testy_attach` или `testy.attach(путь_или_bytes, name=None, mime=None)`
+(`from pytest_testy import testy`). `failed` - только упавшие/сломанные кейсы. MIME-тип отправляется всегда
+(по расширению, иначе `application/octet-stream`); файлы больше `--testy-attach-max-mb` пропускаются с
+пометкой; текстовые файлы маскируются. С xdist воркеры передают контроллеру пути к файлам (bytes
+копируются во временный файл), загружает и удаляет временные файлы контроллер. Скриншот при падении
+(Appium/Selenium) - см. рецепт `conftest.py` в английском разделе.
+
+**Фильтрация по плану.** `--testy-only-plan` исключает тесты, чьих кейсов нет в плане (и несвязанные тесты).
+`--testy-rerun-failed` оставляет тесты, у кейса которых `last_status` входит в набор "упавших" (по умолчанию
+статусы `Failed` и `Broken` или `--testy-failed-statuses`); берётся `last_status` из строк плана, при его
+отсутствии - серверный фильтр `tests/?last_status=`. Если план не загрузился (полностью), запускается всё
+с пометкой. С xdist план один раз загружает контроллер и передаёт воркерам разрешённые кейсы через
+`workerinput` (`pytest_configure_node`); воркеры в сеть не ходят.
+
+**CI-метаданные** (включены по умолчанию, отключение: `--testy-no-ci-meta`). Только из переменных окружения
+(токены не читаются): GitHub Actions, GitLab CI, Jenkins, TeamCity (по возможности), общий fallback.
+В `attributes` результата попадают `ci_provider`, `ci_build_url`, `ci_job_id`, `ci_pipeline_id`,
+`ci_commit_sha`, `ci_branch`, `ci_environment` (`TESTY_ENVIRONMENT` или `CI_ENVIRONMENT_NAME`) и ваши
+`--testy-attr key=value`. Запятые в ключах заменяются на `_`, значения маскируются. Если сервер отклонил
+`attributes`, они отбрасываются с предупреждением. Если в проекте есть *обязательные* атрибуты
+результата, передайте их здесь.
+
+**Режим отправки.** `--testy-report-mode=session` отправляет всё в конце сессии; `live` (по умолчанию) -
+каждый кейс сразу после завершения его тестов.
+
+**Тест-раны** (TestY 2.2+). `--testy-run-name "Nightly {date} #{build}"` ищет ран по точному имени в проекте
+или создаёт его; `--testy-run-id N` использует существующий. В шаблоне: `{plan}`, `{date}`, `{build}`,
+`{build_url}`, `{job}`, `{commit}`, `{branch}`, `{environment}`. Тесты плана добавляются в ран
+(`included_tests`, `add_to_existing_run`), иначе TestY не привязывает результаты; `run_id` отправляется с
+каждым результатом.
+
+**Шаги.** `with testy.step("Login"): ...` записывает успех/падение шага (с исключением); шаги попадают в
+комментарий. `--testy-steps` дополнительно отправляет `steps_results`: кейс запрашивается один раз
+(`GET /api/v2/cases/{id}/`), шаги сопоставляются по имени (без регистра, с обрезкой пробелов) или по
+номеру с 1 (`testy.step(2)` / `testy.step("Login", index=2)`); несопоставленные шаги - пометка в сводке,
+не выполнявшиеся шаги не отправляются.
+
+**Прочее.** `--testy-send-duration` отправляет суммарную длительность целым `execution_time` (не меньше 1)
+в `--testy-duration-unit` (`s` по умолчанию или `ms`); **единица в TestY не проверена, сверьтесь с UI.**
+`--testy-include-child-plans` загружает тесты всех вложенных планов (рекурсия, защита от циклов и
+глубины). Если активен allure-pytest (`--alluredir`), `--testy-allure-url "https://ci/allure/{build}/"`
+добавляет ссылку в комментарий.
 
 ## Dry run и strict
 
