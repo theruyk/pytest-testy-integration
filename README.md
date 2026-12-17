@@ -1,466 +1,261 @@
 # pytest-testy-integration
 
-[![Python](https://img.shields.io/badge/python-3.7+-blue.svg)](https://www.python.org/downloads/)
-[![Pytest](https://img.shields.io/badge/pytest-6.0+-green.svg)](https://pytest.org/)
-[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
+Pytest plugin that reports test results to the [TestY](https://gitlab-pub.yadro.com/testy/testy) test management system.
 
-Pytest plugin for seamless integration with TestY Test Management System. Automatically sync test execution results with TestY TMS.
+*[Русская версия ниже](#русская-версия)*
 
-*[Russian version below / Русская версия ниже](#русская-версия)*
-
-## 🌟 Features
-
-- 🔗 **Automatic synchronization** of test results with TestY TMS
-- 🏷️ **Test case mapping** using simple decorators
-- 📊 **Complete support** for all pytest outcomes (passed/failed/skipped/broken)
-- 🔧 **Standalone installation** - no pip package required, just copy files
-- ⚙️ **Environment-based configuration** via .env file
-- 🚀 **Easy setup** - works out of the box with minimal configuration
-- 📱 **Mobile testing support** - works with Appium and mobile test frameworks
-- 🎯 **Multiple test cases** - link one test to multiple TestY cases
-
-## 🚀 Quick Start
-
-### Step 1: Install Dependencies
+## Installation
 
 ```bash
-pip install pytest requests python-dotenv
+pip install "git+https://github.com/theruyk/pytest-testy-integration.git"
+pip install "pytest-testy-integration[dotenv] @ git+https://github.com/theruyk/pytest-testy-integration.git"  # with .env support
 ```
 
-### Step 2: Download Plugin Files
+Python >= 3.10, pytest >= 7. The plugin registers itself through the `pytest11` entry point.
 
-Place these files in your test directory:
-
-```
-Project/
-├── tests/
-│   ├── testy_plugin.py    # ← TestY Plugin
-│   ├── conftest.py        # ← Pytest Configuration  
-│   └── test_example.py    # ← Your Tests
-├── .env                   # ← Connection Settings
-└── requirements.txt
-```
-
-**conftest.py content:**
-```python
-pytest_plugins = ["testy_plugin"]
-```
-
-### Step 3: Configure Environment
-
-Create `.env` file in project root:
-
-```env
-TESTY_URL=https://your-testy-instance.com
-TESTY_PROJECT_ID=your_project_id
-TESTY_USERNAME=your_username
-TESTY_PASSWORD=your_password
-```
-
-### Step 4: Write Tests
+## Quick start
 
 ```python
-# tests/test_example.py
-from testy_plugin import testy
+import pytest
 
-@testy.id(1156)
-def test_api_authorization():
-    """API authorization test"""
-    # Your test logic here
-    assert True
 
-@testy.id(1157, 1158)
-def test_multiple_cases():
-    """Test linked to multiple test cases"""
-    # Result will be sent to both cases
-    assert True
+@pytest.mark.testy(1156)
+def test_login(): ...
 
-def test_without_testy():
-    """Regular test without TestY integration"""
-    assert 2 + 2 == 4
+
+@pytest.mark.testy(1157, 1158)  # one test, several cases
+def test_both(): ...
 ```
 
-### Step 5: Run Tests
-
 ```bash
-pytest --testy --testy-plan=YOUR_PLAN_ID
-```
-
-## 📋 Command Line Options
-
-### Required Parameters:
-- `--testy` - enables TestY TMS integration
-- `--testy-plan=<ID>` - TestY test plan ID
-
-### Usage Examples:
-
-```bash
-# Basic run
+export TESTY_URL=https://testy.example.com TESTY_PROJECT_ID=1 TESTY_TOKEN=...
 pytest --testy --testy-plan=105
-
-# With Allure reporting
-pytest --alluredir=./allure-results --testy --testy-plan=105
-
-# Verbose output
-pytest -v --testy --testy-plan=105
-
-# Run specific test file
-pytest tests/test_api.py --testy --testy-plan=105
-
-# With parallel execution
-pytest -n 2 --testy --testy-plan=105
 ```
 
-## 🎯 Using @testy.id() Decorator
+`@testy.id(1156)` (`from pytest_testy import testy`) is a thin wrapper that applies the same marker.
+Markers work on functions, classes (all methods) and parametrized tests. Case ids are TestY *case*
+ids, not test ids; they must be part of the plan.
 
-### Single Test Case:
-```python
-@testy.id(1156)
-def test_single_case():
-    assert True
-```
+## Configuration
 
-### Multiple Test Cases:
-```python
-@testy.id(1156, 1157, 1158)
-def test_multiple_cases():
-    # Result will be sent to all specified cases
-    assert True
-```
+Precedence: CLI > environment variables > ini (`pytest.ini` / `pyproject.toml`). A `.env` file in the
+rootdir or cwd is read only with `--testy` and python-dotenv installed; real environment variables win.
 
-### Without Decorator:
-```python
-def test_regular_test():
-    # Regular pytest test, result won't be sent to TestY
-    assert True
-```
+| Setting | CLI | Env | ini |
+|---|---|---|---|
+| Enable | `--testy` | | |
+| Base URL | `--testy-url` | `TESTY_URL` | `testy_url` |
+| Project id | `--testy-project` | `TESTY_PROJECT_ID` | `testy_project_id` |
+| Plan id | `--testy-plan` | `TESTY_PLAN_ID` | `testy_plan` |
+| Personal token (preferred) | | `TESTY_TOKEN` | |
+| Login | | `TESTY_USERNAME` + `TESTY_PASSWORD` | |
+| TLS verify | `--testy-verify-ssl` | `TESTY_VERIFY_SSL` (`true`/`false`/CA path) | `testy_verify_ssl` |
+| Timeout, s (default 30) | `--testy-timeout` | `TESTY_TIMEOUT` | `testy_timeout` |
+| Max comment length (4000) | `--testy-max-comment` | `TESTY_MAX_COMMENT_LENGTH` | `testy_max_comment_length` |
+| Status overrides | `--testy-status key=Name` (repeatable) | `TESTY_STATUS_MAP=key=Name,...` | `testy_status_map` (lines) |
+| Dry run | `--testy-dry-run` | `TESTY_DRY_RUN` | `testy_dry_run` |
+| Strict | `--testy-strict` | `TESTY_STRICT` | `testy_strict` |
 
-## 📊 Test Status Mapping
+Credentials are read from the environment / `.env` only (no CLI flags, so they never reach shell
+history or `ps`). With `TESTY_TOKEN` no login request is made. With username/password the plugin logs
+in via JWT (`/api/token/`, refreshed on 401); only if the instance lacks JWT does it fall back to
+`/api/token/obtain/`, which creates a new persistent token on every run (a warning is logged).
 
-| Pytest Result | TestY Status | Comment |
-|---------------|--------------|---------|
-| ✅ **Passed** | Passed (ID: 2) | "Автотест выполнен успешно" |
-| ❌ **Failed/Error** | Failed (ID: 1) | "Тест завершился с ошибкой: {details}" |
-| ⏭️ **Skipped** | Skipped (ID: 3) | "Тест пропущен: {reason}" |
+## Status mapping
 
-## 🔍 Example Output
+Statuses are looked up by name (case-insensitive) in `/api/v2/statuses/?project=`; if that fails the
+legacy ids Failed=1, Passed=2, Skipped=3, Broken=4, Blocked=5, Retest=6 are used with a warning.
+
+| Outcome key | Meaning | Default status |
+|---|---|---|
+| `passed` | passed | Passed |
+| `failed` | failed in call (also strict xpass) | Failed |
+| `error` | error in setup or teardown | Broken |
+| `skipped` | skipped | Skipped |
+| `xfailed` | expected failure | Skipped |
+| `xpassed` | unexpected pass, non-strict | Passed |
+
+Override with e.g. `TESTY_STATUS_MAP=error=Blocked,xfailed=Retest`. Layers (ini, env, CLI) merge per key.
+
+## Aggregation
+
+Results are sent once per case id at the end of the session. Tests sharing a case (parametrized tests,
+several tests, one marker on a class) are combined; the worst outcome wins in the order
+`failed > error > skipped > xfailed > xpassed > passed`. Setup, call and teardown of one test are
+combined the same way. The comment lists every pytest node id with its outcome and duration, followed
+by failure details; `attributes` carries `{"pytest_nodeids": [...]}`. `execution_time` is not sent.
+Tests that did not finish (interrupted run) are not reported. Case ids missing from the plan are listed
+in the terminal summary.
+
+## xdist
+
+Only the controller process authenticates and sends; workers only tag their reports. `-n N` therefore
+yields exactly one result per case.
+
+## Dry run and strict mode
+
+`--testy-dry-run` is fully offline (no auth, no fetching, no credentials needed): the terminal summary
+shows which case would get which status. By default any configuration, auth or network problem is a
+warning and the plugin disables itself; the exit code is the tests' own. With `--testy-strict`
+configuration/auth/plan errors abort with a usage error (exit 4) and failed sends or case ids not in the
+plan make an otherwise green run exit 1.
+
+## Security notes
+
+- Prefer a personal token (`TESTY_TOKEN`); passwords are never accepted on the command line.
+- Comments are redacted (configured token/password, tokens issued during the run, values of env vars
+  named like `*PASSWORD*`, `*TOKEN*`, `*SECRET*`, `*KEY*` with 6+ chars) and truncated. Redaction is
+  best effort: do not print secrets from tests.
+- A warning is shown for `http://` URLs. Redirects are not followed. `links.next` is followed only
+  when scheme, host and port match `TESTY_URL` (behind a proxy the server may emit internal URLs; fix the
+  server's site URL). Use `TESTY_VERIFY_SSL=/path/ca.pem` for private CAs.
+- Requests have timeouts; GET requests are retried with backoff on 429/5xx, result POSTs never are.
+
+## Migration from 1.x
+
+See [CHANGELOG.md](CHANGELOG.md). `from testy_plugin import testy` and
+`pytest_plugins = ["testy_plugin"]` keep working (compatibility module, no double registration), but
+the copied file should be removed.
+
+## Development
 
 ```bash
-$ pytest tests/ --testy --testy-plan=105
-
-TestY: Successfully authenticated as test_user
-TestY: Loading tests from plan 105...
-TestY: Integration enabled. Loaded 5 tests from plan 105
-
-tests/test_api.py::test_login PASSED
-TestY: Result sent for test 1156 (case 1): Passed
-
-tests/test_api.py::test_logout FAILED
-TestY: Result sent for test 1157 (case 2): Failed
-
-tests/test_api.py::test_permissions SKIPPED
-TestY: Result sent for test 1158 (case 3): Skipped
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev,dotenv]'
+ruff check . && ruff format --check . && mypy src && pytest
 ```
 
-## 🐛 Troubleshooting
+A local fake TestY for manual runs is described in [examples/README.md](examples/README.md).
 
-### Check Plugin Loading:
-```bash
-pytest --help
-```
-Should show "testy" section with `--testy` and `--testy-plan` options.
-
-### Debug Output:
-```bash
-pytest -v -s --tb=short --testy --testy-plan=105
-```
-
-### Common Issues:
-
-1. **"TestY authentication failed"**
-   - Check your `.env` file settings
-   - Verify user credentials in TestY
-
-2. **"Test case X not found in plan Y"**
-   - Ensure test case is added to the plan
-   - Verify you're using correct case ID (not instance ID)
-
-3. **Plugin not loading**
-   - Check `conftest.py` is in tests directory
-   - Verify `testy_plugin.py` is in the same folder
-
-## 🔧 TestY API Endpoints
-
-The plugin uses these TestY API endpoints:
-
-- **POST** `/api/token/obtain/` - authentication
-- **GET** `/api/v2/tests/` - get tests from plan  
-- **POST** `/api/v2/results/` - send test results
-
-## 📝 How It Works
-
-1. **Initialization**: Plugin activates when `--testy` flag is used
-2. **Authentication**: Gets access token via TestY API
-3. **Test Loading**: Retrieves test cases from specified plan
-4. **Execution**: Pytest runs tests normally
-5. **Result Reporting**: After each test with `@testy.id()`, result is sent to TestY
-
-## 🤝 Contributing
-
-1. Fork the repository
-2. Create your feature branch (`git checkout -b feature/amazing-feature`)
-3. Commit your changes (`git commit -m 'Add amazing feature'`)
-4. Push to the branch (`git push origin feature/amazing-feature`)
-5. Open a Pull Request
-
-## 📄 License
-
-This project is licensed under the MIT License - see the [LICENSE](LICENSE) file for details.
+License: MIT.
 
 ---
 
 # Русская версия
 
-## 🌟 Возможности
+Плагин pytest, отправляющий результаты тестов в систему управления тестированием [TestY](https://gitlab-pub.yadro.com/testy/testy).
 
-- 🔗 **Автоматическая синхронизация** результатов тестов с TestY TMS
-- 🏷️ **Привязка тест-кейсов** через простые декораторы
-- 📊 **Полная поддержка** всех исходов pytest (passed/failed/skipped/broken)
-- 🔧 **Автономная установка** - не требует pip пакета, просто скопируйте файлы
-- ⚙️ **Конфигурация через переменные окружения** в .env файле
-- 🚀 **Простая настройка** - работает сразу после минимальной конфигурации
-- 📱 **Поддержка мобильного тестирования** - работает с Appium и мобильными фреймворками
-- 🎯 **Множественные тест-кейсы** - привязка одного теста к нескольким кейсам TestY
-
-## 🚀 Быстрый старт
-
-### Шаг 1: Установите зависимости
+## Установка
 
 ```bash
-pip install pytest requests python-dotenv
+pip install "git+https://github.com/theruyk/pytest-testy-integration.git"
+pip install "pytest-testy-integration[dotenv] @ git+https://github.com/theruyk/pytest-testy-integration.git"  # с поддержкой .env
 ```
 
-### Шаг 2: Скачайте файлы плагина
+Python >= 3.10, pytest >= 7. Плагин подключается автоматически через entry point `pytest11`.
 
-Поместите эти файлы в папку с тестами:
-
-```
-Проект/
-├── tests/
-│   ├── testy_plugin.py    # ← Плагин TestY
-│   ├── conftest.py        # ← Конфигурация pytest  
-│   └── test_example.py    # ← Ваши тесты
-├── .env                   # ← Настройки подключения
-└── requirements.txt
-```
-
-**Содержимое conftest.py:**
-```python
-pytest_plugins = ["testy_plugin"]
-```
-
-### Шаг 3: Настройте окружение
-
-Создайте файл `.env` в корне проекта:
-
-```env
-TESTY_URL=https://your-testy-instance.com
-TESTY_PROJECT_ID=ваш_project_id
-TESTY_USERNAME=ваш_логин
-TESTY_PASSWORD=ваш_пароль
-```
-
-### Шаг 4: Напишите тесты
+## Быстрый старт
 
 ```python
-# tests/test_example.py
-from testy_plugin import testy
+import pytest
 
-@testy.id(1156)
-def test_api_authorization():
-    """Тест авторизации API"""
-    # Логика вашего теста
-    assert True
 
-@testy.id(1157, 1158)
-def test_multiple_cases():
-    """Тест связанный с несколькими кейсами"""
-    # Результат будет отправлен в оба кейса
-    assert True
+@pytest.mark.testy(1156)
+def test_login(): ...
 
-def test_without_testy():
-    """Обычный тест без интеграции TestY"""
-    assert 2 + 2 == 4
+
+@pytest.mark.testy(1157, 1158)  # один тест, несколько кейсов
+def test_both(): ...
 ```
 
-### Шаг 5: Запустите тесты
-
 ```bash
-pytest --testy --testy-plan=ВАШ_PLAN_ID
-```
-
-## 📋 Параметры командной строки
-
-### Обязательные параметры:
-- `--testy` - включает интеграцию с TestY TMS
-- `--testy-plan=<ID>` - ID тест-плана в TestY
-
-### Примеры использования:
-
-```bash
-# Базовый запуск
+export TESTY_URL=https://testy.example.com TESTY_PROJECT_ID=1 TESTY_TOKEN=...
 pytest --testy --testy-plan=105
-
-# С отчетом Allure
-pytest --alluredir=./allure-results --testy --testy-plan=105
-
-# Подробный вывод
-pytest -v --testy --testy-plan=105
-
-# Запуск конкретного файла
-pytest tests/test_api.py --testy --testy-plan=105
-
-# С параллельным выполнением
-pytest -n 2 --testy --testy-plan=105
 ```
 
-## 🎯 Использование декоратора @testy.id()
+`@testy.id(1156)` (`from pytest_testy import testy`) - тонкая обёртка, ставящая тот же маркер.
+Маркеры работают на функциях, классах (все методы) и параметризованных тестах. Нужны ID *тест-кейсов*,
+а не тестов; кейсы должны входить в план.
 
-### Один тест-кейс:
-```python
-@testy.id(1156)
-def test_single_case():
-    assert True
-```
+## Конфигурация
 
-### Несколько тест-кейсов:
-```python
-@testy.id(1156, 1157, 1158)
-def test_multiple_cases():
-    # Результат отправится во все указанные кейсы
-    assert True
-```
+Приоритет: CLI > переменные окружения > ini (`pytest.ini` / `pyproject.toml`). Файл `.env` в rootdir
+или текущей папке читается только при `--testy` и установленном python-dotenv; реальные переменные
+окружения приоритетнее.
 
-### Без декоратора:
-```python
-def test_regular_test():
-    # Обычный pytest тест, результат не отправляется в TestY
-    assert True
-```
+| Параметр | CLI | Env | ini |
+|---|---|---|---|
+| Включить | `--testy` | | |
+| URL | `--testy-url` | `TESTY_URL` | `testy_url` |
+| ID проекта | `--testy-project` | `TESTY_PROJECT_ID` | `testy_project_id` |
+| ID плана | `--testy-plan` | `TESTY_PLAN_ID` | `testy_plan` |
+| Персональный токен (рекомендуется) | | `TESTY_TOKEN` | |
+| Логин | | `TESTY_USERNAME` + `TESTY_PASSWORD` | |
+| Проверка TLS | `--testy-verify-ssl` | `TESTY_VERIFY_SSL` (`true`/`false`/путь к CA) | `testy_verify_ssl` |
+| Таймаут, с (30) | `--testy-timeout` | `TESTY_TIMEOUT` | `testy_timeout` |
+| Макс. длина комментария (4000) | `--testy-max-comment` | `TESTY_MAX_COMMENT_LENGTH` | `testy_max_comment_length` |
+| Переопределение статусов | `--testy-status key=Name` (повторяемый) | `TESTY_STATUS_MAP=key=Name,...` | `testy_status_map` (строки) |
+| Dry run | `--testy-dry-run` | `TESTY_DRY_RUN` | `testy_dry_run` |
+| Strict | `--testy-strict` | `TESTY_STRICT` | `testy_strict` |
 
-## 📊 Сопоставление статусов
+Учётные данные читаются только из окружения / `.env` (флагов CLI нет, чтобы пароль не попал в историю
+shell и `ps`). С `TESTY_TOKEN` запрос логина не выполняется. С логином/паролем используется JWT
+(`/api/token/`, обновление при 401); только если JWT не поддерживается, выполняется откат на
+`/api/token/obtain/`, который при каждом запуске создаёт новый постоянный токен (пишется предупреждение).
 
-| Результат pytest | Статус TestY | Комментарий |
-|------------------|--------------|-------------|
-| ✅ **Passed** | Passed (ID: 2) | "Автотест выполнен успешно" |
-| ❌ **Failed/Error** | Failed (ID: 1) | "Тест завершился с ошибкой: {детали}" |
-| ⏭️ **Skipped** | Skipped (ID: 3) | "Тест пропущен: {причина}" |
+## Сопоставление статусов
 
-## 🔍 Пример вывода
+Статусы ищутся по имени (без учёта регистра) в `/api/v2/statuses/?project=`; при ошибке используются
+старые ID: Failed=1, Passed=2, Skipped=3, Broken=4, Blocked=5, Retest=6 (с предупреждением).
+
+| Ключ исхода | Значение | Статус по умолчанию |
+|---|---|---|
+| `passed` | пройден | Passed |
+| `failed` | упал в call (и strict xpass) | Failed |
+| `error` | ошибка в setup или teardown | Broken |
+| `skipped` | пропущен | Skipped |
+| `xfailed` | ожидаемое падение | Skipped |
+| `xpassed` | неожиданный успех, не strict | Passed |
+
+Переопределение: `TESTY_STATUS_MAP=error=Blocked,xfailed=Retest`. Слои (ini, env, CLI) объединяются по ключам.
+
+## Агрегация
+
+Результат отправляется один раз на кейс в конце сессии. Тесты с общим кейсом (параметризация, несколько
+тестов, маркер на классе) объединяются; побеждает худший исход в порядке
+`failed > error > skipped > xfailed > xpassed > passed`. Setup, call и teardown одного теста объединяются
+так же. Комментарий содержит все node id с исходом и длительностью и детали ошибок; в `attributes`
+передаётся `{"pytest_nodeids": [...]}`. `execution_time` не отправляется. Незавершённые тесты
+(прерванный запуск) не отправляются. Кейсы, отсутствующие в плане, перечисляются в итоговой сводке.
+
+## xdist
+
+Авторизуется и отправляет результаты только контроллер; воркеры лишь помечают отчёты. При `-n N`
+на каждый кейс уходит ровно один результат.
+
+## Dry run и strict
+
+`--testy-dry-run` полностью офлайн (без авторизации, запросов и учётных данных): в сводке показано,
+какой кейс получит какой статус. По умолчанию любые проблемы конфигурации, авторизации или сети - это
+предупреждение, плагин отключается, код возврата определяется тестами. С `--testy-strict` ошибки
+конфигурации/авторизации/плана завершают запуск ошибкой использования (код 4), а неудачные отправки или
+кейсы не из плана превращают успешный запуск в код 1.
+
+## Безопасность
+
+- Используйте персональный токен (`TESTY_TOKEN`); пароль через CLI не принимается.
+- Комментарии очищаются от секретов (токен/пароль из конфигурации, токены, выданные в ходе запуска,
+  значения переменных окружения с `PASSWORD`, `TOKEN`, `SECRET`, `KEY` в имени длиной от 6 символов) и
+  обрезаются. Это best effort: не выводите секреты из тестов.
+- Для `http://` выводится предупреждение. Редиректы не выполняются. `links.next` используется, только
+  если схема, хост и порт совпадают с `TESTY_URL` (за прокси сервер может отдавать внутренние адреса -
+  поправьте адрес сайта на сервере). Для приватных CA: `TESTY_VERIFY_SSL=/path/ca.pem`.
+- У запросов есть таймауты; GET повторяются с backoff при 429/5xx, POST результатов - никогда.
+
+## Миграция с 1.x
+
+См. [CHANGELOG.md](CHANGELOG.md). `from testy_plugin import testy` и
+`pytest_plugins = ["testy_plugin"]` продолжают работать (модуль совместимости, без двойной регистрации),
+но скопированный файл лучше удалить.
+
+## Разработка
 
 ```bash
-$ pytest tests/ --testy --testy-plan=105
-
-TestY: Successfully authenticated as test_user
-TestY: Loading tests from plan 105...
-TestY: Integration enabled. Loaded 5 tests from plan 105
-
-tests/test_api.py::test_login PASSED
-TestY: Result sent for test 1156 (case 1): Passed
-
-tests/test_api.py::test_logout FAILED
-TestY: Result sent for test 1157 (case 2): Failed
-
-tests/test_api.py::test_permissions SKIPPED
-TestY: Result sent for test 1158 (case 3): Skipped
+python -m venv .venv && . .venv/bin/activate
+pip install -e '.[dev,dotenv]'
+ruff check . && ruff format --check . && mypy src && pytest
 ```
 
-## 🐛 Устранение неполадок
+Локальный фейковый TestY для ручных запусков описан в [examples/README.md](examples/README.md).
 
-### Проверка загрузки плагина:
-```bash
-pytest --help
-```
-Должна появиться секция "testy" с опциями `--testy` и `--testy-plan`.
-
-### Отладочный вывод:
-```bash
-pytest -v -s --tb=short --testy --testy-plan=105
-```
-
-### Частые проблемы:
-
-1. **"TestY authentication failed"**
-   - Проверьте настройки в `.env` файле
-   - Убедитесь в корректности учетных данных
-
-2. **"Test case X not found in plan Y"**
-   - Убедитесь, что тест-кейс добавлен в план
-   - Проверьте, что используете ID кейса, а не инстанса
-
-3. **Плагин не загружается**
-   - Проверьте наличие `conftest.py` в папке с тестами
-   - Убедитесь, что `testy_plugin.py` в той же папке
-
-## 🔧 API эндпоинты TestY
-
-Плагин использует следующие эндпоинты TestY API:
-
-- **POST** `/api/token/obtain/` - авторизация
-- **GET** `/api/v2/tests/` - получение тестов из плана  
-- **POST** `/api/v2/results/` - отправка результатов тестов
-
-## 📱 Интеграция с мобильным тестированием
-
-```bash
-# Appium + TestY + Allure
-pytest --device=pixel_8 --alluredir=./allure-results --testy --testy-plan=105
-
-# Множественные устройства
-pytest --device=pixel_8 --device=iphone_14 --testy --testy-plan=105
-```
-
-## 📝 Как это работает
-
-1. **Инициализация**: Плагин активируется при использовании флага `--testy`
-2. **Авторизация**: Получение токена доступа через API TestY
-3. **Загрузка тестов**: Получение тест-кейсов из указанного плана
-4. **Выполнение**: Pytest выполняет тесты в обычном режиме
-5. **Отправка результатов**: После каждого теста с `@testy.id()` результат отправляется в TestY
-
-## 💡 Советы по использованию
-
-### Комбинация с другими маркерами:
-```python
-@pytest.mark.ui
-@pytest.mark.smoke
-@testy.id(100, 101)
-def test_critical_ui():
-    assert True
-```
-
-## 🤝 Участие в разработке
-
-1. Форкните репозиторий
-2. Создайте ветку для новой функциональности (`git checkout -b feature/amazing-feature`)
-3. Зафиксируйте изменения (`git commit -m 'Add amazing feature'`)
-4. Отправьте в ветку (`git push origin feature/amazing-feature`)
-5. Откройте Pull Request
-
-## 📄 Лицензия
-
-Этот проект распространяется под лицензией MIT - подробности в файле [LICENSE](LICENSE).
-
-
-### v1.0.0
-- ✨ Первоначальный релиз
-- 🔗 Базовая интеграция с TestY TMS
-- 🏷️ Поддержка декоратора @testy.id()
-- 📊 Автоматическая отправка результатов
-- ⏭️ Поддержка skipped тестов
-
----
-
-## 🌟 Звездочка
-
-Если плагин оказался полезным, поставьте ⭐ этому репозиторию!
+Лицензия: MIT.
