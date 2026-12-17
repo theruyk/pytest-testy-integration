@@ -55,6 +55,9 @@ include = ["src", "tests", "README.md", "LICENSE", "CHANGELOG.md", "pyproject.to
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+markers = [
+    "live: end-to-end tests against a real TestY (opt-in, see CONTRIBUTING.md)",
+]
 
 [tool.ruff]
 line-length = 100
