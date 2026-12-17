@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import builtins
 import sys
 import types
 from pathlib import Path
@@ -15,7 +14,6 @@ import responses
 from pytest_testy.plugin import ResultsPlugin
 from pytest_testy.status import StatusResolver
 from tests.conftest import BASE, TOKEN, Api
-from tests.fake_testy import FakeServer, FakeTesty
 
 ARGS = ("--testy", "--testy-plan=7")
 ONE = "import pytest\n@pytest.mark.testy(1)\ndef test_a(): pass\n"
@@ -125,30 +123,6 @@ def test_unexpected_exception_while_sending_keeps_exit_code(
 
 
 # -- M2/M3: 403 expiry, warnings visible without log_cli ------------------------------------
-def test_jwt_403_on_expiry_refreshes(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    server = FakeServer(FakeTesty()).start()
-    try:
-        server.state.expire_access_after = 2
-        server.state.expire_status = 403
-        for k, v in {
-            "NO_PROXY": "127.0.0.1",
-            "TESTY_URL": server.url,
-            "TESTY_PROJECT_ID": "1",
-            "TESTY_USERNAME": "user",
-            "TESTY_PASSWORD": "pass",
-        }.items():
-            monkeypatch.setenv(k, v)
-        pytester.makepyfile(
-            test_m="import pytest\n@pytest.mark.testy(1156)\ndef test_a(): pass\n"
-            "@pytest.mark.testy(1157)\ndef test_b(): pass\n"
-        )
-        pytester.runpytest(*ARGS)
-        assert {r["test"] for r in server.state.results} == {6156, 6157}
-        assert server.state.count("POST", "/api/token/refresh/") >= 1
-    finally:
-        server.stop()
 
 
 def test_notes_are_deduplicated_and_capped() -> None:
@@ -242,50 +216,6 @@ def test_missing_url_message_lists_dotenv_search(pytester: pytest.Pytester) -> N
     pytester.makepyfile(test_m=ONE)
     result = pytester.runpytest(*ARGS)
     result.stdout.fnmatch_lines(["*TESTY_URL*.env: none found searching upward from*"])
-
-
-# -- M7: incremental flush ------------------------------------------------------------------------
-def test_results_are_sent_as_soon_as_a_case_is_complete(
-    pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    server = FakeServer(FakeTesty()).start()
-    try:
-        for k, v in {
-            "NO_PROXY": "127.0.0.1",
-            "TESTY_URL": server.url,
-            "TESTY_PROJECT_ID": "1",
-            "TESTY_TOKEN": server.state.api_token,
-        }.items():
-            monkeypatch.setenv(k, v)
-        monkeypatch.setattr(builtins, "_fake_state", server.state, raising=False)
-        pytester.makepyfile(
-            test_m="""
-            import builtins, pytest
-
-            def sent():
-                return [r["test"] for r in builtins._fake_state.results]
-
-            @pytest.mark.testy(1156)
-            def test_a1():
-                assert sent() == []
-
-            @pytest.mark.testy(1157)
-            def test_b():
-                assert sent() == []          # case 1156 still has a pending test
-
-            @pytest.mark.testy(1156)
-            def test_a2():
-                assert sent() == [6157]      # case 1157 was flushed right after test_b
-
-            def test_after():
-                assert sorted(sent()) == [6156, 6157]
-            """
-        )
-        result = pytester.runpytest(*ARGS)
-        assert result.ret == 0
-        assert sorted(r["test"] for r in server.state.results) == [6156, 6157]
-    finally:
-        server.stop()
 
 
 # -- minors -------------------------------------------------------------------------------------

@@ -8,8 +8,6 @@ from typing import Any
 import pytest
 import responses
 
-from tests.fake_testy import FakeServer, FakeTesty
-
 pytest_plugins = ["pytester"]
 
 BASE = "https://testy.example.com"
@@ -126,25 +124,3 @@ class Api:
 @pytest.fixture
 def api(rsps: responses.RequestsMock) -> Api:
     return Api(rsps)
-
-
-@pytest.fixture
-def server(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeServer]:
-    srv = FakeServer(FakeTesty()).start()
-    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
-    monkeypatch.setenv("no_proxy", "127.0.0.1")
-    monkeypatch.setenv("TESTY_URL", srv.url)
-    monkeypatch.setenv("TESTY_PROJECT_ID", "1")
-    yield srv
-    srv.stop()
-
-
-@pytest.fixture
-def token_auth(monkeypatch: pytest.MonkeyPatch, server: FakeServer) -> None:
-    monkeypatch.setenv("TESTY_TOKEN", server.state.api_token)
-
-
-@pytest.fixture
-def jwt_auth(monkeypatch: pytest.MonkeyPatch, server: FakeServer) -> None:
-    monkeypatch.setenv("TESTY_USERNAME", "user")
-    monkeypatch.setenv("TESTY_PASSWORD", "pass")

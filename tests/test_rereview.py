@@ -14,44 +14,13 @@ import responses
 from pytest_testy.client import ApiError, NetworkError, ReadTimeout, TmsClient
 from pytest_testy.config import Environ, PluginConfig, find_dotenv
 from tests.conftest import BASE, TOKEN
-from tests.fake_testy import FakeServer
-from tests.helpers import ARGS, go
+from tests.helpers import ARGS
 from tests.test_config import ENV, FakeConfig
 
 PAGE = {"links": {"next": None}, "results": []}
 
 
 # -- N1: rerunfailures ---------------------------------------------------------------------
-FLAKY = """
-import pytest, pathlib
-C = pathlib.Path(__file__).with_name("cnt")
-@pytest.mark.testy(1156)
-def test_b_stable(): pass
-@pytest.mark.testy(1156)
-def test_z_flaky():
-    n = int(C.read_text()) if C.exists() else 0
-    C.write_text(str(n + 1))
-    assert n >= 1
-"""
-
-
-def test_n1_rerun_of_one_item_does_not_flush_or_lose_the_case(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    pytest.importorskip("pytest_rerunfailures")
-    result = go(pytester, FLAKY, "--reruns", "1")
-    assert result.ret == 0
-    assert [(r["test"], r["status"]) for r in server.state.results] == [(6156, 2)]  # Passed, once
-    assert "not reported" not in result.stdout.str()
-
-
-def test_n1_rerun_that_keeps_failing_reports_failed(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    pytest.importorskip("pytest_rerunfailures")
-    src = FLAKY.replace("assert n >= 1", "assert 0")
-    go(pytester, src, "--reruns", "1")
-    assert [(r["test"], r["status"]) for r in server.state.results] == [(6156, 1)]
 
 
 # -- N2: hung server --------------------------------------------------------------------------
@@ -72,45 +41,9 @@ def test_n2_unreachable_statuses_disable_without_legacy_guess(
 
 
 # -- N3: runtime markers ----------------------------------------------------------------------
-DYN = """
-import pytest
-@pytest.mark.testy(1156)
-def test_a_static(): pass
-def test_b_dynamic(request):
-    request.node.add_marker(pytest.mark.testy(1156))
-    assert 0
-"""
-
-
-def test_n3_runtime_marker_failure_is_not_lost(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    result = go(pytester, DYN)
-    statuses = [r["status"] for r in server.state.results if r["test"] == 6156]
-    assert statuses[-1] == 1  # the latest result for the case is Failed
-    result.stdout.fnmatch_lines(["*case 1156: re-reported*test_b_dynamic*run time*"])
 
 
 # -- N4: xdist + -x ---------------------------------------------------------------------------
-STOP = (
-    "import pytest, time\n"
-    "@pytest.mark.testy(1156)\ndef test_a(): pass\n"
-    "@pytest.mark.testy(1157)\ndef test_b(): assert 0\n"
-    + "".join(f"def test_f{i}(): time.sleep(0.05)\n" for i in range(30))
-    + "@pytest.mark.testy(1156)\ndef test_z(): assert 0, 'would fail'\n"
-)
-
-
-def test_n4_xdist_stopped_run_sends_no_green_verdict(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    pytest.importorskip("xdist")
-    result = go(pytester, STOP, "-x", "-n", "1")
-    sent = {r["test"]: r["status"] for r in server.state.results}
-    assert sent.get(6157) == 1  # the failure is reported
-    assert "test_z" not in result.stdout.str().replace("would fail", "")  # z never ran
-    assert 6156 not in sent  # so case 1156 must not become a green verdict
-    result.stdout.fnmatch_lines(["*case 1156: the run was stopped early*"])
 
 
 # -- N5: secrets in notes and logs --------------------------------------------------------------
@@ -258,30 +191,6 @@ def test_n10_rejected_attributes_are_not_resent_and_warned_once(
     assert len(client.warnings) == 1
 
 
-# -- N11: nothing linked ---------------------------------------------------------------------------------
-def test_n11_nothing_linked_prints_no_separator_and_makes_no_calls(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    result = go(pytester, "def test_a(): pass\n")
-    assert "TestY" not in result.stdout.str() and server.state.requests == []
-
-
-def test_n11_xdist_nothing_linked_does_not_log_in(
-    pytester: pytest.Pytester, server: FakeServer, jwt_auth: None
-) -> None:
-    pytest.importorskip("xdist")
-    go(pytester, "def test_a(): pass\n", "-n", "2")
-    assert server.state.requests == []
-
-
-def test_n11_xdist_strict_still_fails_fast(
-    pytester: pytest.Pytester, server: FakeServer, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    pytest.importorskip("xdist")
-    monkeypatch.setenv("TESTY_TOKEN", "wrong-token-1234")
-    assert go(pytester, "def test_a(): pass\n", "-n", "2", "--testy-strict").ret == 4
-
-
 # -- circuit breaker: read timeouts ----------------------------------------------------------------------
 def test_read_timeout_is_its_own_error_type(rsps: responses.RequestsMock) -> None:
     rsps.add(responses.POST, f"{BASE}/api/v2/results/", body=requests.ReadTimeout("slow"))
@@ -291,45 +200,3 @@ def test_read_timeout_is_its_own_error_type(rsps: responses.RequestsMock) -> Non
     with pytest.raises(NetworkError) as caught:
         TmsClient(BASE, token="t").upload_attachment(1, "a", b"", "x/y")
     assert not isinstance(caught.value, ReadTimeout)
-
-
-THREE = "".join(
-    f"import pytest\n@pytest.mark.testy({c})\ndef test_{c}(): pass\n"
-    if c == 1156
-    else f"@pytest.mark.testy({c})\ndef test_{c}(): pass\n"
-    for c in (1156, 1157, 1158)
-)
-
-
-@pytest.mark.parametrize("timeouts", [1, 2])
-def test_one_read_timeout_does_not_trip_the_breaker_but_two_do(
-    pytester: pytest.Pytester,
-    server: FakeServer,
-    token_auth: None,
-    monkeypatch: pytest.MonkeyPatch,
-    timeouts: int,
-) -> None:
-    original = TmsClient.post_result
-    calls = {"n": 0}
-
-    def flaky(self: TmsClient, *args: Any, **kwargs: Any) -> dict[str, Any]:
-        calls["n"] += 1
-        if calls["n"] <= timeouts:
-            raise ReadTimeout("POST /api/v2/results/: ReadTimeout: slow")
-        return original(self, *args, **kwargs)
-
-    monkeypatch.setattr(TmsClient, "post_result", flaky)
-    result = go(pytester, THREE)
-    assert len(server.state.results) == (2 if timeouts == 1 else 0)
-    assert calls["n"] == (3 if timeouts == 1 else 2)  # never the same POST twice
-    if timeouts == 2:
-        result.stdout.fnmatch_lines(["*unreachable*"])
-
-
-def test_session_mode_follows_the_same_rerun_semantics(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    pytest.importorskip("pytest_rerunfailures")
-    result = go(pytester, FLAKY, "--reruns", "1", "--testy-report-mode=session")
-    assert [(r["test"], r["status"]) for r in server.state.results] == [(6156, 2)]
-    assert "not reported" not in result.stdout.str()

@@ -12,10 +12,7 @@ from pytest_testy.ci import (
     split_env_attrs,
     template_vars,
 )
-from tests.fake_testy import FakeServer
-from tests.helpers import go, posted
 
-ONE = "import pytest\n@pytest.mark.testy(1156)\ndef test_a(): pass\n"
 GITHUB = {
     "GITHUB_ACTIONS": "true",
     "GITHUB_SERVER_URL": "https://github.com",
@@ -92,60 +89,3 @@ def test_templates_use_ci_vars_and_forgive_unknown() -> None:
         render_template("{}", variables, "n")
     with pytest.raises(ValueError, match="invalid template"):
         render_template("{plan.__class__}", variables, "n")
-
-
-def test_ci_meta_is_sent_by_default_and_can_be_disabled(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    for key, value in GITHUB.items():
-        monkeypatch.setenv(key, value)
-    go(pytester, ONE)
-    attrs = posted(server)[6156]["attributes"]
-    assert attrs["ci_build_url"] == "https://github.com/o/r/actions/runs/42"
-    assert attrs["ci_commit_sha"] == "abc123" and attrs["pytest_nodeids"]
-    assert "ci_token" not in attrs and "ghs_NEVER_READ" not in str(attrs)
-    server.state.results.clear()
-    go(pytester, ONE, "--testy-no-ci-meta")
-    assert list(posted(server)[6156]["attributes"]) == ["pytest_nodeids"]
-
-
-def test_user_attrs_from_cli_env_ini_and_redaction(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("TESTY_ATTRS", "team=qa,stand=blue,green")
-    pytester.makeini("[pytest]\ntesty_attrs =\n    owner=ini\n    team=ini\n")
-    leak = f"--testy-attr=url=https://x/?t={server.state.api_token}"
-    go(pytester, ONE, "--testy-attr", "bad,key=1", leak)
-    attrs = posted(server)[6156]["attributes"]
-    assert attrs["team"] == "qa" and attrs["owner"] == "ini"  # env beats ini
-    assert attrs["stand"] == "blue,green"
-    assert attrs["bad_key"] == "1"
-    assert server.state.api_token not in attrs["url"] and "***" in attrs["url"]
-
-
-def test_invalid_attr_is_a_config_error(pytester: pytest.Pytester, server: FakeServer) -> None:
-    result = go(pytester, ONE, "--testy-attr=oops")
-    result.stdout.fnmatch_lines(["*invalid attribute*reporting disabled*"])
-
-
-def test_rejected_attributes_are_retried_without(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    server.state.reject_attributes = True
-    result = go(pytester, ONE)
-    assert "attributes" not in posted(server)[6156]
-    result.stdout.fnmatch_lines(["*server rejected result field(s) attributes*"])
-
-
-def test_required_attributes_missing_fails_the_send_but_cli_attr_fixes_it(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
-) -> None:
-    server.state.required_attributes = ["stand"]
-    result = go(pytester, ONE)
-    assert server.state.results == []
-    result.stdout.fnmatch_lines(
-        ["*project requires result attributes stand*--testy-attr*", "*results sent: 0, failed: 1*"]
-    )
-    assert go(pytester, ONE, "--testy-strict").ret == 1
-    go(pytester, ONE, "--testy-attr=stand=blue")
-    assert posted(server)[6156]["attributes"]["stand"] == "blue"

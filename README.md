@@ -226,7 +226,7 @@ pip install -e '.[dev,dotenv]'
 ruff check . && ruff format --check . && mypy src && pytest
 ```
 
-A local fake TestY for manual runs is described in [examples/README.md](examples/README.md).
+Sample tests are in [examples/](examples/README.md); end-to-end tests against a real TestY are described in [CONTRIBUTING.md](CONTRIBUTING.md).
 
 License: MIT.
 
@@ -439,6 +439,6 @@ pip install -e '.[dev,dotenv]'
 ruff check . && ruff format --check . && mypy src && pytest
 ```
 
-Локальный фейковый TestY для ручных запусков описан в [examples/README.md](examples/README.md).
+Примеры тестов лежат в [examples/](examples/README.md); сквозные тесты против настоящего TestY описаны в [CONTRIBUTING.md](CONTRIBUTING.md).
 
 Лицензия: MIT.

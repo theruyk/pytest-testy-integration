@@ -1,4 +1,4 @@
-"""Sample tests for trying the plugin against the fake TestY server (see examples/README.md)."""
+"""Sample tests that show how to link pytest tests to TestY cases (see examples/README.md)."""
 
 import pytest
 
