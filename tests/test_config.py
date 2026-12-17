@@ -33,7 +33,7 @@ def test_defaults_and_trailing_slash_stripped() -> None:
     cfg = make()
     assert cfg.url == "https://t.example.com"
     assert (cfg.project_id, cfg.plan_id) == (3, 5)
-    assert cfg.auth_mode == "token"
+    assert cfg.token and not cfg.username
     assert cfg.verify is True and cfg.timeout == 30.0 and cfg.max_comment_length == 4000
     assert cfg.status_map == DEFAULT_STATUS_MAP
     assert not cfg.dry_run and not cfg.strict
@@ -107,9 +107,9 @@ def test_jwt_mode_and_token_preferred() -> None:
     env = {"TESTY_URL": "https://x", "TESTY_PROJECT_ID": "1"}
     jwt = {**env, "TESTY_USERNAME": "u", "TESTY_PASSWORD": "pw"}
     cfg = PluginConfig.from_pytest(FakeConfig({"testy_plan": "1"}), jwt)  # type: ignore[arg-type]
-    assert cfg.auth_mode == "jwt" and cfg.secrets == ["pw"]
+    assert cfg.token is None and cfg.secrets == ["pw"]
     both = {**jwt, "TESTY_TOKEN": "tt"}
-    assert PluginConfig.from_pytest(FakeConfig({"testy_plan": "1"}), both).auth_mode == "token"  # type: ignore[arg-type]
+    assert PluginConfig.from_pytest(FakeConfig({"testy_plan": "1"}), both).token == "tt"  # type: ignore[arg-type]
 
 
 def test_dry_run_needs_nothing() -> None:

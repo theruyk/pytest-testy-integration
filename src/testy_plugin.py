@@ -13,8 +13,9 @@ import pytest
 
 from pytest_testy import plugin as _impl
 from pytest_testy.markers import testy
+from pytest_testy.plugin import testy_attach
 
-__all__ = ["testy"]
+__all__ = ["testy", "testy_attach"]
 
 #: Lets pytest_testy tell this shim apart from a copied 1.x ``testy_plugin.py``.
 __testy_shim__ = True

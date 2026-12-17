@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -157,7 +158,7 @@ def add_options(parser: pytest.Parser) -> None:
         dest="testy_run_name",
         default=None,
         help="Report into the test run with this name (created if missing; TestY 2.2+). "
-        "Supports {plan}, {date}, {build}, {commit}, {branch}, {job}, {environment}",
+        "Supports {plan}, {date}, {build}, {commit}, {branch}, {job}, {environment}, {provider}",
     )
     group.addoption(
         "--testy-run-id", dest="testy_run_id", default=None, help="Report into this test run id"
@@ -174,7 +175,7 @@ def add_options(parser: pytest.Parser) -> None:
         dest="testy_send_duration",
         action="store_true",
         default=None,
-        help="Send execution_time (unit unverified: see --testy-duration-unit)",
+        help="Send execution_time (TestY defines no unit; seconds by default)",
     )
     group.addoption(
         "--testy-duration-unit",
@@ -271,21 +272,21 @@ def _search_roots(config: pytest.Config) -> list[Path]:
 
 
 def _project_dirs(start: Path) -> list[Path]:
-    """Directories whose ``.env`` may be used for ``start``: upward to the first VCS root.
+    """Directories whose ``.env`` may be used for ``start``: up to the first VCS root.
 
-    Never beyond a VCS root (``.git``/``.hg``) and never ``$HOME`` or above, so a ``.env``
-    planted in ``/tmp`` or the home directory cannot reconfigure a project. Without any VCS
-    root only ``start`` itself counts.
+    The walk stops at a VCS root (``.git``/``.hg``) and never includes ``$HOME`` or anything
+    above it. Without a VCS root only ``start`` itself counts (nothing at all if that is
+    ``$HOME``), so a ``.env`` planted in a parent directory cannot reconfigure a project.
     """
     home = Path.home()
     chain: list[Path] = []
     for directory in (start, *start.parents):
         if directory == home:
-            return chain or [start]
+            break
         chain.append(directory)
         if (directory / ".git").exists() or (directory / ".hg").exists():
             return chain
-    return [start]
+    return [] if start == home else [start]
 
 
 def find_dotenv(config: pytest.Config) -> tuple[Path | None, list[Path]]:
@@ -380,10 +381,6 @@ class PluginConfig:
     allure_url: str = ""
 
     @property
-    def auth_mode(self) -> str:
-        return "token" if self.token else "jwt"
-
-    @property
     def secrets(self) -> list[str]:
         return [s for s in (self.token, self.password) if s]
 
@@ -452,7 +449,7 @@ class PluginConfig:
         if timeout_raw:
             try:
                 timeout = float(timeout_raw)
-                if timeout <= 0:
+                if timeout <= 0 or not math.isfinite(timeout):
                     raise ValueError
             except ValueError:
                 errors.append(f"TESTY_TIMEOUT must be a positive number, got {timeout_raw!r}")
@@ -520,9 +517,10 @@ class PluginConfig:
         if mb_raw:
             try:
                 max_mb = float(mb_raw)
-                if max_mb <= 0:
+                if max_mb <= 0 or not math.isfinite(max_mb):
                     raise ValueError
-            except ValueError:
+                int(max_mb * 1024 * 1024)  # may overflow for absurd values
+            except (ValueError, OverflowError):
                 errors.append(f"TESTY_ATTACH_MAX_MB must be a positive number, got {mb_raw!r}")
                 max_mb = DEFAULT_ATTACH_MAX_MB
 

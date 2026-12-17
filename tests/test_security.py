@@ -114,10 +114,10 @@ def test_dotenv_only_when_enabled_and_never_mutates_environ(
 ) -> None:
     pytest.importorskip("dotenv")
     api.setup([1])
-    (pytester.path / ".env").write_text(
-        f"TESTY_URL={BASE}\nTESTY_PROJECT_ID=1\nTESTY_TOKEN={TOKEN}\n"
-    )
-    pytester.makepyfile(test_m="import pytest\n@pytest.mark.testy(1)\ndef test_a(): pass\n")
+    project = pytester.mkdir("proj")  # HOME is pytester.path, and $HOME is never searched
+    monkeypatch.chdir(project)
+    (project / ".env").write_text(f"TESTY_URL={BASE}\nTESTY_PROJECT_ID=1\nTESTY_TOKEN={TOKEN}\n")
+    (project / "test_m.py").write_text("import pytest\n@pytest.mark.testy(1)\ndef test_a(): pass\n")
     pytester.runpytest()  # no --testy: .env must not be read at all
     assert api.posts == []
     pytester.runpytest("--testy", "--testy-plan=7")
@@ -130,12 +130,14 @@ def test_real_env_beats_dotenv(
 ) -> None:
     pytest.importorskip("dotenv")
     api.setup([1])
-    (pytester.path / ".env").write_text(
+    project = pytester.mkdir("proj")
+    monkeypatch.chdir(project)
+    (project / ".env").write_text(
         "TESTY_URL=https://wrong.example.org\nTESTY_PROJECT_ID=1\nTESTY_TOKEN=zzzzzzzz\n"
     )
     monkeypatch.setenv("TESTY_URL", BASE)
     monkeypatch.setenv("TESTY_TOKEN", TOKEN)
-    pytester.makepyfile(test_m="import pytest\n@pytest.mark.testy(1)\ndef test_a(): pass\n")
+    (project / "test_m.py").write_text("import pytest\n@pytest.mark.testy(1)\ndef test_a(): pass\n")
     pytester.runpytest("--testy", "--testy-plan=7")
     assert api.status_by_case() == {1: "Passed"}
 

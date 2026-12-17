@@ -13,7 +13,7 @@ New opt-in features (defaults unchanged, except CI metadata, which is on by defa
 - `--testy-report-mode=live|session`.
 - Test runs (TestY 2.2+): `--testy-run-name` (template) and `--testy-run-id`; plan tests are added to the run.
 - `testy.step()` and `--testy-steps` (`steps_results`).
-- `--testy-send-duration` / `--testy-duration-unit` (unit unverified), `--testy-include-child-plans`,
+- `--testy-send-duration` / `--testy-duration-unit` (TestY defines no unit; seconds by default), `--testy-include-child-plans`,
   `--testy-allure-url`.
 - Fixes from the re-review (N1-N11): reruns (pytest-rerunfailures) no longer lose a case that shares tests;
   runtime-added markers are aggregated (a late test re-reports the case); an early-stopped xdist run sends
@@ -23,8 +23,13 @@ New opt-in features (defaults unchanged, except CI metadata, which is on by defa
   de-duplicates; `-p testy_plugin` with a 1.x copy gives a clear error; `.env` search is bounded by the VCS
   root and `TESTY_URL` from `.env` ranks below ini; rejected `attributes` are not resent; no empty `TestY`
   summary and no login under xdist when nothing is linked; one read timeout no longer trips the breaker.
-- `post_result` now degrades in stages on HTTP 400: without `attributes`, then without
-  `steps_results`/`execution_time`.
+- On HTTP 400 `post_result` drops only the optional fields the error body names; a missing required
+  attribute is reported once ("pass them via --testy-attr") and not retried.
+- Review 3 / live TestY 2.2.1: one error classifier (`errors.py`; a 403 on an optional endpoint disables just
+  that feature), attachment upload failures never trip the breaker, the controller owns and removes the temp dir,
+  non-finite numbers are config errors, `--testy-run-id` checks existence/project, `--collect-only` creates no
+  run, `.env` search is bounded as documented, explicit attachments upload whatever the outcome, any UTF-8
+  attachment is redacted, and `plugin.py` is split (`planload.py`, `sender.py`, `errors.py`).
 
 ## 2.0.0
 

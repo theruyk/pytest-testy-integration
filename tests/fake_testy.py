@@ -62,11 +62,13 @@ class FakeTesty:
         self.plans_enabled = True
         # last status per case (status id or None) and how rows expose it: name|id|object|absent
         self.last_status: dict[int, int | None] = {}
-        self.last_status_format = "name"
+        self.last_status_format = "id"
         self.last_status_filter_enabled = True
         # results validation
         self.required_attributes: list[str] = []  # 400 when a result lacks one of these
         self.reject_execution_time = False
+        # force an HTTP status for (method, path-prefix), e.g. {("POST", "/api/v2/testrun/"): 403}
+        self.force: dict[tuple[str, str], int] = {}
         # internals
         self._lock = threading.Lock()
         self._generation = 0
@@ -159,6 +161,9 @@ def _make_handler(state: FakeTesty, base: list[str]) -> type[BaseHTTPRequestHand
                 )
             with state._lock:
                 state._authed_calls += 1
+            for (m, prefix), code in state.force.items():
+                if m == method and path.startswith(prefix):
+                    return self._send(code, {"detail": "forced"})
 
             if method == "GET" and path == "/api/v2/statuses/":
                 if not state.statuses_enabled:
@@ -207,10 +212,12 @@ def _make_handler(state: FakeTesty, base: list[str]) -> type[BaseHTTPRequestHand
                     row: dict[str, Any] = {"id": 5000 + c, "case": c, "name": f"case {c}"}
                     last = state.last_status.get(c)
                     fmt = state.last_status_format
-                    if fmt == "name":
-                        row["last_status"] = ID_TO_NAME.get(last) if last is not None else None
-                    elif fmt == "id":
+                    if fmt == "id":  # TestY 2.2.1: an id, plus name and colour alongside
                         row["last_status"] = last
+                        row["last_status_name"] = ID_TO_NAME.get(last) if last else None
+                        row["last_status_color"] = None
+                    elif fmt == "name":
+                        row["last_status"] = ID_TO_NAME.get(last) if last is not None else None
                     elif fmt == "object":
                         row["last_status"] = (
                             {"id": last, "name": ID_TO_NAME.get(last)} if last is not None else None
@@ -317,7 +324,7 @@ def _make_handler(state: FakeTesty, base: list[str]) -> type[BaseHTTPRequestHand
                 attrs = body.get("attributes") or {}
                 missing = [k for k in state.required_attributes if k not in attrs]
                 if missing:
-                    return self._send(400, {"attributes": [f"required: {missing}"]})
+                    return self._send(400, f"Missing following required attributes: {missing}")
                 if any("," in k for k in attrs):
                     return self._send(400, {"attributes": ["keys must not contain commas"]})
                 if "execution_time" in body and (

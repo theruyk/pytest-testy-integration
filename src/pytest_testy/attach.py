@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import mimetypes
 import os
 from collections.abc import Callable
@@ -28,6 +27,7 @@ def guess_mime(name: str, mime: str | None = None) -> str:
 
 
 def wanted(mode: str, res: CaseResult) -> bool:
+    """Is the auto-generated failure report wanted? (User files go up whenever mode != none.)"""
     return mode == "all" or (mode == "failed" and res.key in _FAILED_KEYS)
 
 
@@ -44,8 +44,16 @@ def failure_report(res: CaseResult, status_name: str) -> str:
     return "\n".join(lines) + "\n"
 
 
-def _is_text(mime: str) -> bool:
-    return mime.startswith("text/") or mime in ("application/json", "application/xml")
+def redact_bytes(data: bytes, redactor: Redactor) -> bytes:
+    """Redact anything that is valid UTF-8 text (.har, .yaml, .env, nameless bytes...)."""
+    if b"\x00" in data:
+        return data  # binary
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return data
+    clean = redactor.redact(text)
+    return data if clean == text else clean.encode("utf-8")
 
 
 def build_uploads(
@@ -57,14 +65,15 @@ def build_uploads(
     note: Callable[[str], None],
 ) -> list[Upload]:
     """Everything to upload for one case. Oversized or unreadable files are skipped with a note."""
-    if not wanted(mode, res):
+    if mode == "none":
         return []
     uploads: list[Upload] = []
-    report = redactor.redact(failure_report(res, status_name)).encode("utf-8", "replace")
-    if len(report) > max_bytes:
-        note(f"case {res.case_id}: failure report is {len(report)} bytes (over the limit); skipped")
-    else:
-        uploads.append(Upload(f"testy-case-{res.case_id}.txt", report, "text/plain"))
+    if wanted(mode, res):
+        report = redactor.redact(failure_report(res, status_name)).encode("utf-8", "replace")
+        if len(report) > max_bytes:
+            note(f"case {res.case_id}: failure report is {len(report)} bytes (over the limit)")
+        else:
+            uploads.append(Upload(f"testy-case-{res.case_id}.txt", report, "text/plain"))
     for node in res.nodes:
         for record in node.files:
             try:
@@ -80,9 +89,9 @@ def build_uploads(
             except OSError as exc:
                 note(f"attachment {record.name!r} could not be read: {exc}")
                 continue
-            mime = guess_mime(record.name, record.mime)
-            if _is_text(mime):
-                with contextlib.suppress(UnicodeDecodeError):  # not really text: upload as is
-                    data = redactor.redact(data.decode("utf-8")).encode("utf-8")
-            uploads.append(Upload(record.name, data, mime))
+            uploads.append(
+                Upload(
+                    record.name, redact_bytes(data, redactor), guess_mime(record.name, record.mime)
+                )
+            )
     return uploads

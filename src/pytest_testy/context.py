@@ -73,6 +73,7 @@ class _State:
     current: pytest.Item | None = None
     attach_mode: str = "none"
     tmpdir: str | None = None
+    tmp_owned: bool = False  # only the controller (the process that uploads) deletes the dir
 
 
 state = _State()
@@ -131,7 +132,7 @@ def step(name: str | int, index: int | None = None) -> Iterator[None]:
     try:
         yield
     except BaseException as exc:
-        skipped = isinstance(exc, pytest.skip.Exception)
+        skipped = isinstance(exc, (pytest.skip.Exception, pytest.xfail.Exception))
         status = "skipped" if skipped else "failed"
         error = f"{type(exc).__name__}: {exc}"[:_ERROR_LIMIT]
         raise
@@ -144,13 +145,25 @@ def step(name: str | int, index: int | None = None) -> Iterator[None]:
 def _tempdir() -> str:
     if state.tmpdir is None or not os.path.isdir(state.tmpdir):
         state.tmpdir = tempfile.mkdtemp(prefix="testy-attach-")
+        state.tmp_owned = True
     return state.tmpdir
 
 
+def ensure_tempdir() -> str:
+    """The controller's temp dir (created on first use); handed to xdist workers."""
+    return _tempdir()
+
+
+def use_tempdir(path: str) -> None:
+    """Workers write into the controller's directory and never delete it."""
+    state.tmpdir, state.tmp_owned = path, False
+
+
 def cleanup_tempdir() -> None:
-    if state.tmpdir:
+    """Remove the whole directory (if this process owns it): nothing may outlive the session."""
+    if state.tmpdir and state.tmp_owned:
         shutil.rmtree(state.tmpdir, ignore_errors=True)
-        state.tmpdir = None
+    state.tmpdir, state.tmp_owned = None, False
 
 
 def discard(record: AttachRecord) -> None:

@@ -227,10 +227,11 @@ def test_old_copy_shadowing_the_import_warns(
 # -- M6: .env discovery -------------------------------------------------------------------------------
 def test_dotenv_is_found_in_a_parent_directory(pytester: pytest.Pytester, api: Api) -> None:
     api.setup([1])
-    (pytester.path / ".env").write_text(
-        f"TESTY_URL={BASE}\nTESTY_PROJECT_ID=1\nTESTY_TOKEN={TOKEN}\n"
-    )
-    project = pytester.mkdir("proj")
+    repo = pytester.mkdir("repo")  # HOME is pytester.path: the project lives in a repo below it
+    (repo / ".git").mkdir()
+    (repo / ".env").write_text(f"TESTY_URL={BASE}\nTESTY_PROJECT_ID=1\nTESTY_TOKEN={TOKEN}\n")
+    project = repo / "proj"
+    project.mkdir()
     (project / "pytest.ini").write_text("[pytest]\n")
     (project / "test_m.py").write_text(ONE)
     pytester.runpytest(str(project), *ARGS)

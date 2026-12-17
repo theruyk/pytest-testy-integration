@@ -9,7 +9,7 @@ from typing import Any
 import pytest
 import responses
 
-from pytest_testy.client import TmsClient
+from pytest_testy.client import ApiError, TmsClient
 from pytest_testy.config import ConfigError, PluginConfig
 from tests.conftest import BASE
 from tests.fake_testy import FakeServer
@@ -112,12 +112,12 @@ def test_rejected_execution_time_is_retried_without_it(
     result = go(pytester, SRC, "--testy-send-duration")
     assert len(server.state.results) == 2
     assert all("execution_time" not in r for r in server.state.results)
-    result.stdout.fnmatch_lines(["*server rejected `steps_results`/`execution_time`*"])
+    result.stdout.fnmatch_lines(["*server rejected result field(s) execution_time*"])
 
 
-def test_post_result_degrades_in_stages(rsps: responses.RequestsMock) -> None:
-    for _ in range(2):
-        rsps.add(responses.POST, f"{BASE}/api/v2/results/", status=400, json={"x": ["bad"]})
+def test_post_result_drops_only_the_fields_the_body_names(rsps: responses.RequestsMock) -> None:
+    rsps.add(responses.POST, f"{BASE}/api/v2/results/", status=400, json={"execution_time": ["x"]})
+    rsps.add(responses.POST, f"{BASE}/api/v2/results/", status=400, json={"steps_results": ["y"]})
     rsps.add(responses.POST, f"{BASE}/api/v2/results/", json={"id": 1})
     client = TmsClient(BASE, token="t")
     client.post_result(
@@ -126,10 +126,17 @@ def test_post_result_degrades_in_stages(rsps: responses.RequestsMock) -> None:
     bodies = [json.loads(c.request.body) for c in rsps.calls]
     assert [sorted(set(b) - {"test", "status", "comment"}) for b in bodies] == [
         ["attachments", "attributes", "execution_time", "steps_results"],
-        ["attachments", "execution_time", "steps_results"],
-        ["attachments"],
+        ["attachments", "attributes", "steps_results"],
+        ["attachments", "attributes"],
     ]
     assert len(client.warnings) == 2
+
+
+def test_unnamed_400_is_not_retried_blindly(rsps: responses.RequestsMock) -> None:
+    rsps.add(responses.POST, f"{BASE}/api/v2/results/", status=400, json={"comment": ["bad"]})
+    with pytest.raises(ApiError):
+        TmsClient(BASE, token="t").post_result(1, 2, 3, "c", {"a": 1}, {"execution_time": 3})
+    assert len(rsps.calls) == 1
 
 
 CHILDREN = {7: [8, 9], 8: [10], 10: [7]}  # 10 points back at 7: a cycle
@@ -172,8 +179,7 @@ def test_child_plans_unsupported_falls_back_to_the_plan(
 def test_child_plan_listing_ignoring_parent_filter_is_not_trusted(
     rsps: responses.RequestsMock,
 ) -> None:
-    from pytest_testy.config import PluginConfig
-    from pytest_testy.plugin import ResultsPlugin
+    from pytest_testy.planload import plan_and_descendants
 
     rsps.add(
         responses.GET,
@@ -181,10 +187,7 @@ def test_child_plan_listing_ignoring_parent_filter_is_not_trusted(
         json=[{"id": 8, "parent": 7}, {"id": 99, "parent": 55}, {"id": 98, "parent": None}],
     )
     rsps.add(responses.GET, f"{BASE}/api/v2/testplans/", json=[])
-    plugin = ResultsPlugin.__new__(ResultsPlugin)
-    plugin.notes, plugin.suppressed, plugin.cfg = [], 0, None
-    cfg = PluginConfig(url=BASE, project_id=1, plan_id=7, include_child_plans=True)
-    ids = plugin._plan_ids(TmsClient(BASE, token="t"), cfg)
+    ids = plan_and_descendants(TmsClient(BASE, token="t"), 1, 7, lambda _m: None)
     assert ids == [7, 8]
 
 

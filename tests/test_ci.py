@@ -134,7 +134,7 @@ def test_rejected_attributes_are_retried_without(
     server.state.reject_attributes = True
     result = go(pytester, ONE)
     assert "attributes" not in posted(server)[6156]
-    result.stdout.fnmatch_lines(["*server rejected result `attributes`*"])
+    result.stdout.fnmatch_lines(["*server rejected result field(s) attributes*"])
 
 
 def test_required_attributes_missing_fails_the_send_but_cli_attr_fixes_it(
@@ -144,7 +144,7 @@ def test_required_attributes_missing_fails_the_send_but_cli_attr_fixes_it(
     result = go(pytester, ONE)
     assert server.state.results == []
     result.stdout.fnmatch_lines(
-        ["*failed to send results*required*", "*results sent: 0, failed: 1*"]
+        ["*project requires result attributes stand*--testy-attr*", "*results sent: 0, failed: 1*"]
     )
     assert go(pytester, ONE, "--testy-strict").ret == 1
     go(pytester, ONE, "--testy-attr=stand=blue")

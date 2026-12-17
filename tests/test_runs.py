@@ -88,7 +88,7 @@ def test_missing_run_id_is_soft(
 ) -> None:
     result = go(pytester, SRC, "--testy-run-id=999")
     assert all("run_id" not in r for r in server.state.results) and server.state.results
-    result.stdout.fnmatch_lines(["*test runs are not available*"])
+    result.stdout.fnmatch_lines(["*run 999 not found*"])
 
 
 def test_name_and_id_together_are_rejected(

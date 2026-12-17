@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import json
 import logging
+import re
 from collections.abc import Sequence
 from typing import Any
 from urllib.parse import parse_qs, urlsplit
@@ -11,10 +13,16 @@ import requests
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
+from pytest_testy.errors import is_auth_status
 from pytest_testy.redact import Redactor
 
 logger = logging.getLogger("pytest_testy")
 
+#: Result fields the server may refuse without losing the result itself.
+OPTIONAL_FIELDS = ("attributes", "steps_results", "execution_time", "attachments")
+#: Refusing these means "this server does not take them"; the others fail per result.
+PERSISTENT_FIELDS = frozenset({"attributes", "execution_time"})
+_REQUIRED_ATTRS = re.compile(r"missing following required attributes\D*(\[[^\]]*\])", re.I)
 MAX_PAGES = 1000
 PAGE_SIZE = 1000
 #: Plan ids per ``/tests/?plan=`` request (keeps the URL short).
@@ -25,13 +33,22 @@ RETRY_STATUSES = (429, 500, 502, 503, 504)
 
 
 class ApiError(Exception):
-    def __init__(self, message: str, status_code: int | None = None) -> None:
+    def __init__(
+        self, message: str, status_code: int | None = None, body: str = "", path: str = ""
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
+        #: Raw (unredacted, truncated) response body: for classification only, never displayed.
+        self.body = body
+        self.path = path
 
 
 class AuthError(ApiError):
     """Credentials were rejected (HTTP 401/403)."""
+
+
+class RequiredAttributesError(ApiError):
+    """The project has required result attributes that were not supplied."""
 
 
 class NetworkError(ApiError):
@@ -51,6 +68,32 @@ class Paged(list[Any]):
 
     error: str | None = None
     total: int | None = None
+
+
+def required_attributes(body: str) -> list[str] | None:
+    """Names from TestY's "Missing following required attributes: [...]" error, else ``None``."""
+    found = _REQUIRED_ATTRS.search(body)
+    if found:
+        return re.findall(r"['\"]([^'\"]+)['\"]", found.group(1))
+    if "required attributes" in body.lower():
+        return []
+    return None
+
+
+def rejected_fields(body: str) -> list[str]:
+    """Optional result fields a 400 body complains about (DRF ``{field: [msgs]}`` or free text)."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        data = None
+    if isinstance(data, dict):
+        named = [f for f in OPTIONAL_FIELDS if f in data]
+        if named:
+            return named
+        text = " ".join(str(v) for v in data.values())
+    else:
+        text = body
+    return [f for f in OPTIONAL_FIELDS if re.search(rf"\b{f}\b", text)]
 
 
 def _canonical(query: dict[str, Any]) -> tuple[tuple[str, str], ...]:
@@ -192,11 +235,13 @@ class TmsClient:
         code = response.status_code
         if code < 400:
             return
-        body = Redactor(self.secrets).redact(response.text[:200].replace("\n", " "))
+        raw = response.text[:2000]
+        body = Redactor(self.secrets).redact(raw[:200].replace("\n", " "))
         message = f"{what}: HTTP {code} {body}".rstrip()
-        if code in (401, 403):
-            raise AuthError(message, code)
-        raise ApiError(message, code)
+        path = urlsplit(response.url or "").path
+        if is_auth_status(code, path):
+            raise AuthError(message, code, raw, path)
+        raise ApiError(message, code, raw, path)
 
     def _request(
         self,
@@ -417,6 +462,12 @@ class TmsClient:
         runs.error, runs.total = rows.error, rows.total
         return runs
 
+    def list_testruns_page(self, project_id: int) -> None:
+        """One cheap request: does ``/testrun/`` exist at all? (raises ``ApiError`` if not)"""
+        self._request(
+            "GET", self._url("/api/v2/testrun/"), params={"project": project_id, "page_size": 1}
+        )
+
     def get_testrun(self, run_id: int) -> dict[str, Any]:
         data = self._json(
             self._request("GET", self._url(f"/api/v2/testrun/{run_id}/")), f"GET testrun/{run_id}"
@@ -459,8 +510,11 @@ class TmsClient:
     ) -> dict[str, Any]:
         """Create a result. ``extra`` holds optional fields (attachments, steps_results, ...).
 
-        On HTTP 400 nothing was created, so the request is retried with fewer optional
-        fields: first without ``attributes``, then without ``steps_results``/``execution_time``.
+        On HTTP 400 nothing was created, so the request may be retried without the *optional*
+        fields the error body names. A missing *required* attribute is not retried:
+        :class:`RequiredAttributesError` explains how to supply it. Dropping ``attributes`` or
+        ``execution_time`` is remembered (the server does not take them); dropping
+        ``steps_results``/``attachments`` is per result and never remembered.
         """
         body: dict[str, Any] = {"test": test_id, "status": status_id, "comment": comment}
         body.update(extra or {})
@@ -470,30 +524,34 @@ class TmsClient:
             body.pop(name, None)
         url = self._url("/api/v2/results/")
         params = {"project": project_id}
-        stages = [
-            ("attributes", ("attributes",), "server rejected result `attributes`"),
-            (
-                "optional",
-                ("steps_results", "execution_time"),
-                "server rejected `steps_results`/`execution_time`",
-            ),
-        ]
         dropped_now: list[str] = []
-        while True:
+        for _ in range(len(OPTIONAL_FIELDS) + 1):
             try:
                 response = self._request("POST", url, params=params, json=body)
-                self._dropped_fields.update(dropped_now)  # it worked without them: remember
-                break
             except ApiError as exc:
                 if exc.status_code != 400:
                     raise
-                stage = next(((n, k, m) for n, k, m in stages if any(f in body for f in k)), None)
-                if stage is None:
+                missing = required_attributes(exc.body)
+                if missing is not None:
+                    names = ", ".join(missing) or "(see server message)"
+                    raise RequiredAttributesError(
+                        f"project requires result attributes {names}; "
+                        "pass them via --testy-attr key=value",
+                        400,
+                        exc.body,
+                        exc.path,
+                    ) from None
+                named = [f for f in rejected_fields(exc.body) if f in body]
+                if not named:
                     raise
-                _, fields, message = stage
-                self._warn(f"{message}; sending without them")
-                for name in fields:
-                    if body.pop(name, None) is not None:
-                        dropped_now.append(name)
+                self._warn(f"server rejected result field(s) {', '.join(named)}; sent without them")
+                for name in named:
+                    del body[name]
+                    dropped_now.append(name)
+                continue
+            self._dropped_fields.update(f for f in dropped_now if f in PERSISTENT_FIELDS)
+            break
+        else:  # pragma: no cover - the loop only repeats while fields are dropped
+            raise ApiError("POST /api/v2/results/: too many rejected fields", 400)
         data = self._json(response, "POST /api/v2/results/")
         return data if isinstance(data, dict) else {}
