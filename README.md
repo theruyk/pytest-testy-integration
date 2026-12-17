@@ -8,7 +8,6 @@ Pytest plugin that reports test results to the [TestY](https://gitlab-pub.yadro.
 
 ```bash
 pip install "git+https://github.com/theruyk/pytest-testy-integration.git"
-pip install "pytest-testy-integration[dotenv] @ git+https://github.com/theruyk/pytest-testy-integration.git"  # with .env support
 ```
 
 Python >= 3.10, pytest >= 7. The plugin registers itself through the `pytest11` entry point.
@@ -39,7 +38,8 @@ ids, not test ids; they must be part of the plan.
 ## Configuration
 
 Precedence: CLI > environment variables > ini (`pytest.ini` / `pyproject.toml`). A `.env` file in the
-rootdir or cwd is read only with `--testy` and python-dotenv installed; real environment variables win.
+is searched upward from the rootdir, the test paths and the cwd and read only with `--testy`; real
+environment variables win and `os.environ` is not modified.
 
 | Setting | CLI | Env | ini |
 |---|---|---|---|
@@ -64,7 +64,9 @@ in via JWT (`/api/token/`, refreshed on 401); only if the instance lacks JWT doe
 ## Status mapping
 
 Statuses are looked up by name (case-insensitive) in `/api/v2/statuses/?project=`; if that fails the
-legacy ids Failed=1, Passed=2, Skipped=3, Broken=4, Blocked=5, Retest=6 are used with a warning.
+legacy ids Failed=1, Passed=2, Skipped=3, Broken=4, Blocked=5, Retest=6 are used with a warning. If only some default names are
+missing (renamed or localised instance), those keys use the legacy id when the project has a status with that
+id; names you set yourself must exist.
 
 | Outcome key | Meaning | Default status |
 |---|---|---|
@@ -79,12 +81,15 @@ Override with e.g. `TESTY_STATUS_MAP=error=Blocked,xfailed=Retest`. Layers (ini,
 
 ## Aggregation
 
-Results are sent once per case id at the end of the session. Tests sharing a case (parametrized tests,
+One result is sent per case id. In a normal (non-xdist) run a case is sent as soon as all of its linked tests have
+finished, so a killed CI job keeps what was already reported; with xdist, and for anything left over, results go
+out at the end of the session. If some linked tests never ran (`-x`, Ctrl-C) the case is not reported as passed:
+failures are sent with a "N of M linked tests did not run" note, other outcomes are only listed in the summary. Tests sharing a case (parametrized tests,
 several tests, one marker on a class) are combined; the worst outcome wins in the order
 `failed > error > skipped > xfailed > xpassed > passed`. Setup, call and teardown of one test are
 combined the same way. The comment lists every pytest node id with its outcome and duration, followed
 by failure details; `attributes` carries `{"pytest_nodeids": [...]}`. `execution_time` is not sent.
-Tests that did not finish (interrupted run) are not reported. Case ids missing from the plan are listed
+Only the final attempt of rerun tests (pytest-rerunfailures) counts. Case ids missing from the plan are listed
 in the terminal summary.
 
 ## xdist
@@ -106,16 +111,18 @@ plan make an otherwise green run exit 1.
 - Comments are redacted (configured token/password, tokens issued during the run, values of env vars
   named like `*PASSWORD*`, `*TOKEN*`, `*SECRET*`, `*KEY*` with 6+ chars) and truncated. Redaction is
   best effort: do not print secrets from tests.
-- A warning is shown for `http://` URLs. Redirects are not followed. `links.next` is followed only
-  when scheme, host and port match `TESTY_URL` (behind a proxy the server may emit internal URLs; fix the
-  server's site URL). Use `TESTY_VERIFY_SSL=/path/ca.pem` for private CAs.
-- Requests have timeouts; GET requests are retried with backoff on 429/5xx, result POSTs never are.
+- A warning is shown for `http://` URLs. Redirects are not followed. Pagination uses only the query string
+  of `links.next` and appends it to `TESTY_URL`, so a hostile or proxy-misconfigured link can neither leak
+  credentials nor break loading. Use `TESTY_VERIFY_SSL=/path/ca.pem` for private CAs.
+- Requests have timeouts; GET requests are retried with backoff on 429/5xx, result POSTs never are. After the
+  first connection failure the remaining results are not sent.
 
 ## Migration from 1.x
 
-See [CHANGELOG.md](CHANGELOG.md). `from testy_plugin import testy` and
-`pytest_plugins = ["testy_plugin"]` keep working (compatibility module, no double registration), but
-the copied file should be removed.
+See [CHANGELOG.md](CHANGELOG.md). **Delete the copied `testy_plugin.py`**: with `pytest_plugins` it makes pytest
+fail (a clear usage error is shown), without it your `@testy.id` ids are silently ignored (a warning is shown).
+Afterwards `from testy_plugin import testy` and `pytest_plugins = ["testy_plugin"]` keep working through the
+installed compatibility module, without double registration.
 
 ## Development
 
@@ -139,7 +146,6 @@ License: MIT.
 
 ```bash
 pip install "git+https://github.com/theruyk/pytest-testy-integration.git"
-pip install "pytest-testy-integration[dotenv] @ git+https://github.com/theruyk/pytest-testy-integration.git"  # с поддержкой .env
 ```
 
 Python >= 3.10, pytest >= 7. Плагин подключается автоматически через entry point `pytest11`.
@@ -169,9 +175,9 @@ pytest --testy --testy-plan=105
 
 ## Конфигурация
 
-Приоритет: CLI > переменные окружения > ini (`pytest.ini` / `pyproject.toml`). Файл `.env` в rootdir
-или текущей папке читается только при `--testy` и установленном python-dotenv; реальные переменные
-окружения приоритетнее.
+Приоритет: CLI > переменные окружения > ini (`pytest.ini` / `pyproject.toml`). Файл `.env`
+ищется вверх от rootdir, путей с тестами и текущей папки и читается только при `--testy`; реальные переменные
+окружения приоритетнее, `os.environ` не изменяется.
 
 | Параметр | CLI | Env | ini |
 |---|---|---|---|
@@ -196,7 +202,9 @@ shell и `ps`). С `TESTY_TOKEN` запрос логина не выполняе
 ## Сопоставление статусов
 
 Статусы ищутся по имени (без учёта регистра) в `/api/v2/statuses/?project=`; при ошибке используются
-старые ID: Failed=1, Passed=2, Skipped=3, Broken=4, Blocked=5, Retest=6 (с предупреждением).
+старые ID: Failed=1, Passed=2, Skipped=3, Broken=4, Blocked=5, Retest=6 (с предупреждением). Если не найдены только
+некоторые имена по умолчанию (переименованный или локализованный инстанс), для них берётся старый ID, если такой статус
+есть в проекте; имена, заданные вами явно, должны существовать.
 
 | Ключ исхода | Значение | Статус по умолчанию |
 |---|---|---|
@@ -211,12 +219,15 @@ shell и `ps`). С `TESTY_TOKEN` запрос логина не выполняе
 
 ## Агрегация
 
-Результат отправляется один раз на кейс в конце сессии. Тесты с общим кейсом (параметризация, несколько
+На каждый кейс отправляется один результат. В обычном запуске (без xdist) кейс уходит, как только завершились все
+связанные с ним тесты, поэтому при убитом CI-задании уже отправленное сохраняется; с xdist и для всего оставшегося -
+в конце сессии. Если часть связанных тестов не запускалась (`-x`, Ctrl-C), кейс не отправляется как passed: падения
+уходят с пометкой "N of M linked tests did not run", остальное только перечисляется в сводке. Тесты с общим кейсом (параметризация, несколько
 тестов, маркер на классе) объединяются; побеждает худший исход в порядке
 `failed > error > skipped > xfailed > xpassed > passed`. Setup, call и teardown одного теста объединяются
 так же. Комментарий содержит все node id с исходом и длительностью и детали ошибок; в `attributes`
-передаётся `{"pytest_nodeids": [...]}`. `execution_time` не отправляется. Незавершённые тесты
-(прерванный запуск) не отправляются. Кейсы, отсутствующие в плане, перечисляются в итоговой сводке.
+передаётся `{"pytest_nodeids": [...]}`. `execution_time` не отправляется. Для перезапущенных тестов
+(pytest-rerunfailures) учитывается только последняя попытка. Кейсы, отсутствующие в плане, перечисляются в итоговой сводке.
 
 ## xdist
 
@@ -237,16 +248,18 @@ shell и `ps`). С `TESTY_TOKEN` запрос логина не выполняе
 - Комментарии очищаются от секретов (токен/пароль из конфигурации, токены, выданные в ходе запуска,
   значения переменных окружения с `PASSWORD`, `TOKEN`, `SECRET`, `KEY` в имени длиной от 6 символов) и
   обрезаются. Это best effort: не выводите секреты из тестов.
-- Для `http://` выводится предупреждение. Редиректы не выполняются. `links.next` используется, только
-  если схема, хост и порт совпадают с `TESTY_URL` (за прокси сервер может отдавать внутренние адреса -
-  поправьте адрес сайта на сервере). Для приватных CA: `TESTY_VERIFY_SSL=/path/ca.pem`.
-- У запросов есть таймауты; GET повторяются с backoff при 429/5xx, POST результатов - никогда.
+- Для `http://` выводится предупреждение. Редиректы не выполняются. Из `links.next` берётся только query-строка,
+  которая добавляется к `TESTY_URL`: чужая или проксированная ссылка не утечёт учётные данные и не сломает загрузку.
+  Для приватных CA: `TESTY_VERIFY_SSL=/path/ca.pem`.
+- У запросов есть таймауты; GET повторяются с backoff при 429/5xx, POST результатов - никогда;
+  после первой ошибки соединения остальные результаты не отправляются.
 
 ## Миграция с 1.x
 
-См. [CHANGELOG.md](CHANGELOG.md). `from testy_plugin import testy` и
-`pytest_plugins = ["testy_plugin"]` продолжают работать (модуль совместимости, без двойной регистрации),
-но скопированный файл лучше удалить.
+См. [CHANGELOG.md](CHANGELOG.md). **Скопированный `testy_plugin.py` нужно удалить**: вместе с `pytest_plugins` он ломает
+запуск (выводится понятная ошибка), без него ваши `@testy.id` молча игнорируются (выводится предупреждение). После
+удаления `from testy_plugin import testy` и `pytest_plugins = ["testy_plugin"]` работают через установленный модуль
+совместимости, без двойной регистрации.
 
 ## Разработка
 

@@ -11,18 +11,20 @@ Complete rewrite as an installable package (`src/pytest_testy`, entry point `pyt
 - Tests are linked by marker: `@pytest.mark.testy(1156, 1157)`. `@testy.id(...)` still works
   and applies the same marker, so it now also works on classes, methods and parametrized tests.
   Previously ids were keyed by function name (collisions across modules, no parametrize support).
-- Results are sent once, at the end of the session, one result per case id. Several tests that share a
+- One result per case id. Each case is sent as soon as all its linked tests have finished (non-xdist runs);
+  with xdist, and for anything left over, at the end of the session. Several tests that share a
   case are aggregated, worst outcome wins (failed > error > skipped > xfail > xpass > passed); the
-  comment lists every test. Results are no longer sent immediately after each test.
+  comment lists every test. 
 - Statuses are resolved by name from `/api/v2/statuses/` (fallback to legacy ids 1-6 with a warning).
   Setup/teardown errors map to `Broken` (were lost); xfail -> `Skipped`; xpass -> `Passed`;
   strict xpass -> `Failed`.
 - Username/password login uses JWT (`/api/token/`) and falls back to `/api/token/obtain/` only on
   old instances. Prefer `TESTY_TOKEN`; the old code created a new persistent token on every run.
-- `.env` is read only when `--testy` is given and `python-dotenv` is installed (extra `dotenv`),
-  and it no longer modifies `os.environ`. Real environment variables win over `.env`.
-- Errors are no longer fatal or printed: by default the plugin warns and disables itself; use
-  `--testy-strict` to fail the session instead.
+- `.env` is searched upward from rootdir, the test paths and the cwd (like `find_dotenv`) and read only
+  with `--testy`. `python-dotenv` is a regular dependency. `os.environ` is no longer modified; real
+  environment variables win over `.env`.
+- 1.x only printed errors. Now they are collected in the terminal summary; by default the plugin disables
+  itself and the exit code stays the tests' own, and `--testy-strict` fails the session instead.
 - Comments are English, truncated (default 4000 chars) and redacted; `execution_time` is not sent.
 - Passwords cannot be passed on the command line.
 
@@ -31,16 +33,31 @@ Complete rewrite as an installable package (`src/pytest_testy`, entry point `pyt
 - Config via CLI, env and ini (`--testy-url`, `--testy-project`, `TESTY_TOKEN`, `TESTY_VERIFY_SSL`,
   `TESTY_TIMEOUT`, `TESTY_STATUS_MAP`, ...), `--testy-dry-run`, `--testy-strict`.
 - Timeouts, retry with backoff for idempotent requests, pagination, JWT refresh on 401.
-- Pagination links are followed only within the configured scheme/host/port.
+- Pagination uses only the query string of `links.next`/`next` and appends it to your `TESTY_URL`, so
+  proxies that emit internal hosts, `http://` or a different path prefix cannot break or redirect requests.
+  If a later page fails, the rows already loaded are used (with a warning).
+- Missing/localised default status names fall back to the legacy id of that status when the project has it;
+  only names you configure explicitly must exist.
+- Result POSTs are never retried by urllib3 (not even on connection errors); after the first connection
+  failure the remaining sends are skipped and counted in the summary.
+- No authentication or fetching for `--collect-only`, `--fixtures`, `--setup-plan`, `--setup-only` or when no
+  collected test is linked to TestY.
+- If a case's linked tests did not all run (`-x`, Ctrl-C) it is not reported as passed: failures are sent
+  with a note, other outcomes are listed in the summary only.
+- Warnings and failure reasons are shown in the terminal summary (no `log_cli` needed).
 - pytest-xdist support: only the controller talks to TestY.
 - Terminal summary, `logging` under `pytest_testy`.
 
 ### Migration from 1.x
 
-1. `pip install "git+https://github.com/theruyk/pytest-testy-integration.git"`; delete the copied
-   `testy_plugin.py` and the `pytest_plugins = ["testy_plugin"]` line (both still work thanks to a
-   compatibility module, but are no longer needed).
+1. `pip install "git+https://github.com/theruyk/pytest-testy-integration.git"` and **delete the copied
+   `testy_plugin.py`** (mandatory). Keeping it next to `pytest_plugins = ["testy_plugin"]` fails with
+   "option names already added" (reported as a clear usage error); keeping it with only
+   `from testy_plugin import testy` silently ignores your ids (a warning is shown). The installed package
+   ships a compatible `testy_plugin` module, so `from testy_plugin import testy` and
+   `pytest_plugins = ["testy_plugin"]` keep working once the old file is gone.
 2. Replace `@testy.id(1)` with `@pytest.mark.testy(1)` when convenient (optional).
 3. Create a personal token in TestY and set `TESTY_TOKEN` instead of username/password.
 4. If your `.env` was previously loaded into `os.environ` for other purposes, load it yourself.
+   Credentials from a username/password `.env` keep working (JWT first, legacy `/api/token/obtain/` as fallback).
 5. Add `--testy-strict` in CI if a reporting failure must fail the build.

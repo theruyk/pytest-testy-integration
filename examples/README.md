@@ -10,5 +10,5 @@ Terminal 2:
         pytest examples --testy --testy-plan=1
 
 Use `TESTY_USERNAME=user TESTY_PASSWORD=pass` instead of the token to try JWT login
-(`--no-jwt` makes the server behave like an old instance and triggers the legacy fallback).
+(`--proxy-next` emits proxy-style pagination links; `--no-jwt` makes the server behave like an old instance and triggers the legacy fallback).
 Add `--testy-dry-run` to see the mapping without any network traffic.
