@@ -16,6 +16,9 @@ from pytest_testy.markers import testy
 
 __all__ = ["testy"]
 
+#: Lets pytest_testy tell this shim apart from a copied 1.x ``testy_plugin.py``.
+__testy_shim__ = True
+
 
 def pytest_addoption(parser: pytest.Parser, pluginmanager: pytest.PytestPluginManager) -> None:
     if not pluginmanager.is_registered(_impl):

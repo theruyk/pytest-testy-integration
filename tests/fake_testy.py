@@ -38,6 +38,10 @@ class FakeTesty:
         self.delay = 0.0
         self.delay_paths: set[str] | None = None  # limit `delay` to these paths
         self.next_host: str | None = None  # make `links.next` point elsewhere
+        self.next_prefix = ""  # path prefix in `links.next` (proxy-style: /prefix/api/v2/...)
+        self.expire_status = 401  # status returned for an expired JWT (401 or 403)
+        self.fail_page_two = False  # answer 500 for page >= 2 of the tests list
+        self.reject_attributes = False  # answer 400 if a result carries `attributes`
         self.plain_next = False  # DRF style top-level `next` instead of `links.next`
         # internals
         self._lock = threading.Lock()
@@ -118,7 +122,9 @@ def _make_handler(state: FakeTesty, base: list[str]) -> type[BaseHTTPRequestHand
                 return self._send(200, {"token": token})
 
             if not self._authorized():
-                return self._send(401, {"detail": "Authentication credentials invalid."})
+                return self._send(
+                    state.expire_status, {"detail": "Authentication credentials invalid."}
+                )
             with state._lock:
                 state._authed_calls += 1
 
@@ -131,12 +137,14 @@ def _make_handler(state: FakeTesty, base: list[str]) -> type[BaseHTTPRequestHand
                 if "project" not in query:
                     return self._send(400, {"project": ["required"]})
                 page = int(query.get("page", ["1"])[0])
+                if state.fail_page_two and page >= 2:
+                    return self._send(500, {"detail": "boom"})
                 size = min(int(query.get("page_size", [str(state.page_size)])[0]), state.page_size)
                 chunk = state.cases[(page - 1) * size : page * size]
                 has_next = page * size < len(state.cases)
                 host = state.next_host or base[0]
                 nxt = (
-                    f"{host}/api/v2/tests/?project={query['project'][0]}&page={page + 1}"
+                    f"{host}{state.next_prefix}/api/v2/tests/?project={query['project'][0]}&page={page + 1}"
                     f"&plan={query.get('plan', [''])[0]}&page_size={size}"
                 )
                 payload: dict[str, Any] = {"count": len(state.cases)}
@@ -151,6 +159,8 @@ def _make_handler(state: FakeTesty, base: list[str]) -> type[BaseHTTPRequestHand
             if method == "POST" and path == "/api/v2/results/":
                 if state.fail_results_with:
                     return self._send(state.fail_results_with, {"detail": "injected failure"})
+                if state.reject_attributes and "attributes" in body:
+                    return self._send(400, {"attributes": ["not allowed here"]})
                 if not isinstance(body.get("test"), int) or not isinstance(body.get("status"), int):
                     return self._send(400, {"detail": "test and status are required"})
                 record = dict(body, project=query.get("project", [None])[0])
@@ -207,6 +217,8 @@ def main() -> None:
     state = FakeTesty([int(c) for c in args.cases.split(",") if c])
     state.jwt_enabled = not args.no_jwt
     state.statuses_enabled = not args.no_statuses
+    if args.proxy_next:
+        state.next_host, state.next_prefix = "http://internal.invalid:9", "/prefix"
     server = FakeServer(state, args.port)
     print(f"fake TestY on {server.url}  (token={state.api_token}, user=user, password=pass)")
     print("plan (case -> test id):", {c: 5000 + c for c in state.cases})

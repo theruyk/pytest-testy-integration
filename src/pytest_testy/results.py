@@ -65,12 +65,21 @@ class NodeRecord:
     details: dict[str, str] = field(default_factory=dict)
     duration: float = 0.0
 
+    def reset(self) -> None:
+        """Forget earlier attempts (a new setup report starts a fresh run of the same test)."""
+        self.phases.clear()
+        self.details.clear()
+        self.duration = 0.0
+
     def add(self, report: pytest.TestReport) -> None:
+        when = report.when or "call"
         key = classify(report)
-        self.phases[report.when or "call"] = key
+        self.phases[when] = key
         self.duration += report.duration
-        if key not in _PASSING:
-            self.details[report.when or "call"] = describe(report, key)[:_DETAIL_LIMIT]
+        if key in _PASSING:
+            self.details.pop(when, None)
+        else:
+            self.details[when] = describe(report, key)[:_DETAIL_LIMIT]
 
     @property
     def complete(self) -> bool:
@@ -112,8 +121,13 @@ def aggregate(records: Iterable[NodeRecord]) -> tuple[list[CaseResult], int]:
     return sorted(results, key=lambda r: r.case_id), incomplete
 
 
-def build_comment(result: CaseResult, status_name: str, redactor: Redactor, limit: int) -> str:
+def build_comment(
+    result: CaseResult, status_name: str, redactor: Redactor, limit: int, missing: int = 0
+) -> str:
     lines = [f"pytest: {status_name} ({len(result.nodes)} test(s) for case {result.case_id})"]
+    if missing:
+        total = len(result.nodes) + missing
+        lines.append(f"note: {missing} of {total} linked tests did not run")
     for node in result.nodes:
         phase = node.worst_phase
         where = f" in {phase}" if node.key != "passed" and phase != "call" else ""

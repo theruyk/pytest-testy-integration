@@ -45,12 +45,21 @@ class Api:
         self.rsps = rsps
         self.test_to_case: dict[int, int] = {}
 
-    def setup(self, cases: list[int], *, results_status: int = 201) -> Api:
+    def setup(
+        self,
+        cases: list[int],
+        *,
+        results_status: int = 201,
+        statuses: list[dict[str, Any]] | None = None,
+        rows: list[Any] | None = None,
+    ) -> Api:
         self.test_to_case = {1000 + c: c for c in cases}
         self.rsps.add(
             responses.GET,
             f"{BASE}/api/v2/statuses/",
-            json=[{"id": i, "name": n, "type": 0} for n, i in STATUS_IDS.items()],
+            json=statuses
+            if statuses is not None
+            else [{"id": i, "name": n, "type": 0} for n, i in STATUS_IDS.items()],
         )
         self.rsps.add(
             responses.GET,
@@ -58,7 +67,9 @@ class Api:
             json={
                 "links": {"next": None, "previous": None},
                 "count": len(cases),
-                "results": [{"id": 1000 + c, "case": c, "name": f"case {c}"} for c in cases],
+                "results": rows
+                if rows is not None
+                else [{"id": 1000 + c, "case": c, "name": f"case {c}"} for c in cases],
             },
         )
 

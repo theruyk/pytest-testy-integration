@@ -25,10 +25,11 @@ classifiers = [
 dependencies = [
     "pytest>=7",
     "requests>=2.31",
+    "python-dotenv>=1.0",
 ]
 
 [project.optional-dependencies]
-dotenv = ["python-dotenv>=1.0"]
+dotenv = []  # kept for compatibility; python-dotenv is now a hard dependency
 dev = [
     "pytest>=7",
     "responses>=0.25",
@@ -36,6 +37,7 @@ dev = [
     "ruff>=0.5",
     "mypy>=1.10",
     "types-requests",
+    "pytest-rerunfailures>=14",
 ]
 
 [project.entry-points.pytest11]

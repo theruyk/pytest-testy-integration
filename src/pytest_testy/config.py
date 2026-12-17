@@ -6,10 +6,11 @@ import os
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import TypeVar
+from typing import Any, TypeVar
 from urllib.parse import urlsplit
 
 import pytest
+from dotenv import dotenv_values
 
 from pytest_testy.status import DEFAULT_STATUS_MAP, merge_status_map, parse_status_entries
 
@@ -24,6 +25,28 @@ _FALSE = {"0", "false", "no", "off"}
 
 class ConfigError(ValueError):
     """Invalid or incomplete plugin configuration."""
+
+
+LEGACY_COPY_MESSAGE = (
+    "a second plugin tried to register the same --testy options. This usually means a "
+    "copied 1.x `testy_plugin.py` is still in your project: delete that file (and keep or "
+    "remove `pytest_plugins = ['testy_plugin']`; the installed package provides a compatible "
+    "`testy_plugin` module)."
+)
+
+
+def _guard_duplicates(group: pytest.OptionGroup) -> None:
+    original = group.addoption
+
+    def guarded(*names: str, **kwargs: Any) -> None:
+        try:
+            original(*names, **kwargs)
+        except ValueError as exc:
+            if "already added" in str(exc):
+                raise pytest.UsageError(f"pytest-testy-integration: {LEGACY_COPY_MESSAGE}") from exc
+            raise
+
+    group.addoption = guarded  # type: ignore[method-assign]
 
 
 def add_options(parser: pytest.Parser) -> None:
@@ -67,6 +90,7 @@ def add_options(parser: pytest.Parser) -> None:
         default=None,
         help="Fail the session on configuration, authentication or network errors",
     )
+    _guard_duplicates(group)
     parser.addini("testy_url", "TestY base URL")
     parser.addini("testy_project_id", "TestY project id")
     parser.addini("testy_plan", "TestY test plan id")
@@ -115,25 +139,42 @@ def resolve_bool(
     return parse_bool(raw, env) if raw else False
 
 
-def load_dotenv_values(config: pytest.Config) -> dict[str, str]:
-    """Read ``.env`` (rootdir, then cwd) without touching ``os.environ``.
+def _search_roots(config: pytest.Config) -> list[Path]:
+    roots = [Path(str(config.rootpath))]
+    base = Path(str(config.invocation_params.dir))
+    for arg in config.args:
+        candidate = base / arg.split("::")[0]
+        if candidate.exists():
+            roots.append(candidate if candidate.is_dir() else candidate.parent)
+    roots.append(Path.cwd())
+    return list(dict.fromkeys(roots))
 
-    Equivalent to ``load_dotenv(override=False)`` for this plugin's purposes: real
-    environment variables always win. Returns {} if python-dotenv is not installed.
+
+def find_dotenv(config: pytest.Config) -> tuple[Path | None, list[Path]]:
+    """First ``.env`` found walking upward from rootdir, test paths, then cwd.
+
+    Returns (file or None, the directories the search started from).
     """
-    try:
-        from dotenv import dotenv_values
-    except ImportError:
-        return {}
-    for directory in (Path(str(config.rootpath)), Path.cwd()):
-        candidate = directory / ".env"
-        if candidate.is_file():
-            return {k: v for k, v in dotenv_values(candidate).items() if v is not None}
-    return {}
+    roots = _search_roots(config)
+    for root in roots:
+        for directory in (root, *root.parents):
+            candidate = directory / ".env"
+            if candidate.is_file():
+                return candidate, roots
+    return None, roots
 
 
-def build_environ(config: pytest.Config) -> dict[str, str]:
-    return {**load_dotenv_values(config), **os.environ}
+def build_environ(config: pytest.Config) -> tuple[dict[str, str], str]:
+    """Environment merged over ``.env`` values (real variables win, ``os.environ`` is untouched).
+
+    Also returns a short description of which ``.env`` was used or searched, for messages.
+    """
+    found, roots = find_dotenv(config)
+    if found is None:
+        searched = ", ".join(str(r) for r in roots)
+        return dict(os.environ), f".env: none found searching upward from {searched}"
+    values = {k: v for k, v in dotenv_values(found).items() if v is not None}
+    return {**values, **os.environ}, f".env: loaded {found}"
 
 
 def _parse_positive_int(value: str, name: str) -> int:
@@ -173,6 +214,7 @@ class PluginConfig:
     timeout: float = DEFAULT_TIMEOUT
     max_comment_length: int = DEFAULT_MAX_COMMENT_LENGTH
     status_map: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_STATUS_MAP))
+    status_overrides: dict[str, str] = field(default_factory=dict)
     dry_run: bool = False
     strict: bool = False
 
@@ -273,14 +315,18 @@ class PluginConfig:
                 verify = parsed_verify
 
         status_map = dict(DEFAULT_STATUS_MAP)
+        overrides: dict[str, str] = {}
         try:
-            status_map = merge_status_map(
+            layers = [
                 parse_status_entries(config.getini("testy_status_map") or []),
                 parse_status_entries(
                     [e for e in environ.get("TESTY_STATUS_MAP", "").split(",") if e.strip()]
                 ),
                 parse_status_entries(config.getoption("testy_status", default=None) or []),
-            )
+            ]
+            for layer in layers:
+                overrides.update(layer)
+            status_map = merge_status_map(*layers)
         except ValueError as exc:
             errors.append(str(exc))
 
@@ -308,6 +354,7 @@ class PluginConfig:
             timeout=timeout,
             max_comment_length=max_len,
             status_map=status_map,
+            status_overrides=overrides,
             dry_run=dry_run,
             strict=strict,
         )

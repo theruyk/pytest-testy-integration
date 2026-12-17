@@ -106,7 +106,9 @@ def test_xdist_single_post_per_case(
 
 
 def test_worker_never_networks() -> None:
-    worker_config = types.SimpleNamespace(workerinput={"workerid": "gw0"})
+    worker_config = types.SimpleNamespace(
+        workerinput={"workerid": "gw0"}, option=types.SimpleNamespace()
+    )
     plugin = ResultsPlugin(worker_config)  # type: ignore[arg-type]
     assert plugin.controller is False and plugin.cfg is None
     plugin.pytest_sessionstart(None)  # type: ignore[arg-type]
@@ -161,8 +163,12 @@ def test_shim_works_when_entry_point_autoload_is_disabled(
 def test_testy_id_decorator_validates() -> None:
     from pytest_testy import testy
 
-    with pytest.raises(TypeError):
-        testy.id("1")  # type: ignore[arg-type]
+    @testy.id("1156")
+    def g() -> None: ...
+
+    assert g.pytestmark[0].args == (1156,)  # type: ignore[attr-defined]
+    with pytest.raises(TypeError, match="numeric strings"):
+        testy.id("abc")  # type: ignore[arg-type]
     with pytest.raises(TypeError):
         testy.id(True)
     with pytest.raises(ValueError):

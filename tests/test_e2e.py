@@ -36,7 +36,7 @@ import pytest
 def test_ok():
     pass
 """
-ARGS = ("--testy", "--testy-plan=7", "-o", "log_cli=true", "-o", "log_cli_level=WARNING")
+ARGS = ("--testy", "--testy-plan=7")
 
 
 @pytest.fixture
@@ -103,7 +103,7 @@ def test_jwt_unavailable_falls_back_to_obtain(
     result = run(pytester)
     assert by_test(server) == {6156: 2, 6157: 1, 6158: 3}
     assert server.state.count("POST", "/api/token/obtain/") == 1
-    result.stdout.fnmatch_lines(["*persistent*TESTY_TOKEN*"])
+    result.stdout.fnmatch_lines(["warning: *persistent*TESTY_TOKEN*"])
 
 
 def test_jwt_expiry_refreshes_and_continues(
@@ -129,7 +129,7 @@ def test_statuses_missing_uses_legacy_ids(
     server.state.statuses_enabled = False
     result = run(pytester)
     assert by_test(server) == {6156: 2, 6157: 1, 6158: 3}
-    result.stdout.fnmatch_lines(["*legacy status ids*"])
+    result.stdout.fnmatch_lines(["warning: *legacy status ids*"])
 
 
 def test_plain_drf_next_is_followed(
@@ -141,21 +141,30 @@ def test_plain_drf_next_is_followed(
     assert len(server.state.results) == 3
 
 
-def test_foreign_next_link_is_rejected(
+def test_proxy_style_next_link_still_loads_the_whole_plan(
     pytester: pytest.Pytester, server: FakeServer, token_auth: None
 ) -> None:
-    server.state.next_host = "http://evil.example.net"
+    """Regression: DRF behind a proxy emits next with a wrong scheme/host/prefix."""
+    server.state.next_host = "http://internal.invalid:9"
+    server.state.next_prefix = "/prefix"
     result = run(pytester)
-    assert result.ret == 1
-    assert server.state.results == []
-    result.stdout.fnmatch_lines(["*different origin*"])
+    assert by_test(server) == {6156: 2, 6157: 1, 6158: 3}
+    assert server.state.count("GET", "/api/v2/tests/") == 2
+    result.stdout.fnmatch_lines(["*results sent: 3, failed: 0*"])
 
 
-def test_foreign_next_link_strict_is_usage_error(
-    pytester: pytest.Pytester, server: FakeServer, token_auth: None
+def test_later_page_failure_keeps_loaded_plan_and_warns(
+    pytester: pytest.Pytester, server: FakeServer, token_auth: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    server.state.next_host = "http://evil.example.net"
-    assert run(pytester, SAMPLE, "--testy-strict").ret == 4
+    server.state.next_host = "http://internal.invalid:9"
+    server.state.fail_page_two = True
+    monkeypatch.setenv("TESTY_TIMEOUT", "5")
+    result = run(pytester)
+    assert set(by_test(server)) == {6156, 6157}  # page 1 only; the rest is "not in plan"
+    result.stdout.fnmatch_lines(
+        ["*loaded 2 of 3 plan tests*", "*case ids not found in plan 7: 1158*"]
+    )
+    assert run(pytester, SAMPLE, "--testy-strict").ret == 1
 
 
 @pytest.mark.parametrize("code", [500, 429])
@@ -166,7 +175,9 @@ def test_results_failure_is_not_retried(
     result = run(pytester, PASSING)
     assert result.ret == 0  # non-strict: the run's own exit code is preserved
     assert server.state.count("POST", "/api/v2/results/") == 1
-    result.stdout.fnmatch_lines(["*results sent: 0, failed: 1*"])
+    result.stdout.fnmatch_lines(
+        [f"warning: failed to send results: *HTTP {code}*", "*results sent: 0, failed: 1*"]
+    )
 
 
 def test_results_failure_strict_fails_session(

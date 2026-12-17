@@ -4,10 +4,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Iterable
-from typing import TYPE_CHECKING
 
-if TYPE_CHECKING:
-    from pytest_testy.client import TmsClient
+from pytest_testy.client import ApiError, Paged, TmsClient
 
 logger = logging.getLogger("pytest_testy")
 
@@ -67,14 +65,12 @@ class StatusResolver:
 
     @classmethod
     def from_client(cls, client: TmsClient, project_id: int) -> StatusResolver:
-        from pytest_testy.client import ApiError
-
         reason = ""
         try:
             rows = client.get_statuses(project_id)
         except ApiError as exc:
             reason = str(exc)
-            rows = []
+            rows = Paged()
         ids = {
             str(row["name"]): int(row["id"])
             for row in rows
@@ -95,3 +91,38 @@ class StatusResolver:
     def check(self, names: Iterable[str]) -> list[str]:
         """Names that do not exist in this project."""
         return sorted({n for n in names if self.id_for(n) is None})
+
+    def resolve_map(
+        self, status_map: dict[str, str], overrides: dict[str, str]
+    ) -> tuple[dict[str, int | None], list[str]]:
+        """Resolve every outcome key to a status id, lazily and forgivingly.
+
+        A default name that is missing (renamed/localised instance) falls back to the legacy
+        id of that status if the project has a status with that id; the result is ``None``
+        (and a note) if even that fails. A name the user configured explicitly must exist:
+        otherwise ``ValueError`` is raised.
+        """
+        known = set(self._ids.values())
+        resolved: dict[str, int | None] = {}
+        notes: list[str] = []
+        bad: list[str] = []
+        for key, name in status_map.items():
+            sid = self.id_for(name)
+            if sid is not None:
+                resolved[key] = sid
+            elif key in overrides:
+                bad.append(name)
+            else:
+                legacy = LEGACY_STATUS_IDS.get(name.lower())
+                if legacy is not None and legacy in known:
+                    resolved[key] = legacy
+                    notes.append(f"status {name!r} not found by name; using legacy id {legacy}")
+                else:
+                    resolved[key] = None
+                    notes.append(f"no TestY status found for outcome {key!r} ({name!r})")
+        if bad:
+            raise ValueError(
+                f"configured status name(s) not found in the project: {sorted(set(bad))}; "
+                f"available: {sorted(self._ids)}"
+            )
+        return resolved, notes

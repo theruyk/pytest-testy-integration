@@ -8,6 +8,8 @@ import responses
 from pytest_testy.redact import Redactor, secrets_from_env, truncate
 from tests.conftest import BASE, TOKEN, Api
 
+MARKED = "import pytest\n@pytest.mark.testy(1)\ndef test_a(): pass\n"
+
 
 def test_redactor_masks_longest_first_and_ignores_empty() -> None:
     r = Redactor(["abcdef", "abcdefXYZ", ""])
@@ -77,7 +79,7 @@ def test_http_url_warns(
     monkeypatch.setenv("TESTY_URL", "http://testy.example.com")
     rsps.add(responses.GET, "http://testy.example.com/api/v2/statuses/", json=[])
     rsps.add(responses.GET, "http://testy.example.com/api/v2/tests/", json={"results": []})
-    pytester.makepyfile(test_m="def test_a(): pass\n")
+    pytester.makepyfile(test_m=MARKED)
     result = pytester.runpytest("--testy", "--testy-plan=7")
     result.stdout.fnmatch_lines(["*plain http://*"])
 
@@ -86,7 +88,7 @@ def test_https_has_no_http_warning(
     pytester: pytest.Pytester, testy_env: dict[str, str], api: Api
 ) -> None:
     api.setup([1])
-    pytester.makepyfile(test_m="def test_a(): pass\n")
+    pytester.makepyfile(test_m=MARKED)
     assert "plain http" not in pytester.runpytest("--testy", "--testy-plan=7").stdout.str()
 
 

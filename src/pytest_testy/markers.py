@@ -15,9 +15,12 @@ F = TypeVar("F")
 def validate_ids(ids: Iterable[Any]) -> tuple[int, ...]:
     """Return ``ids`` as a tuple of positive ints or raise ``TypeError``/``ValueError``."""
     result: list[int] = []
-    for value in ids:
+    for raw in ids:
+        value = raw
+        if isinstance(value, str) and value.strip().isdecimal():
+            value = int(value)
         if isinstance(value, bool) or not isinstance(value, int):
-            raise TypeError(f"TestY case ids must be integers, got {value!r}")
+            raise TypeError(f"TestY case ids must be integers or numeric strings, got {raw!r}")
         if value <= 0:
             raise ValueError(f"TestY case ids must be positive, got {value}")
         result.append(value)
