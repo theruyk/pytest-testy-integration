@@ -124,13 +124,11 @@ import pytest
 
 
 @pytest.mark.testy(1156)
-def test_login():
-    ...
+def test_login(): ...
 
 
 @pytest.mark.testy(1157, 1158)  # one test, two cases: both get the result
-def test_both():
-    ...
+def test_both(): ...
 ```
 
 The older style still works and does the same thing:
@@ -140,8 +138,7 @@ from pytest_testy import testy
 
 
 @testy.id(1156)
-def test_login():
-    ...
+def test_login(): ...
 ```
 
 Tests with no marker are ignored by the plugin.
@@ -204,9 +201,9 @@ from pytest_testy import testy
 
 
 @pytest.mark.testy(1156)
-def test_export(testy_attach):               # the fixture ...
-    testy_attach("report.html")               # ... a path
-    testy.attach(b"hello", name="note.txt")   # or testy.attach(path_or_bytes, name=None, mime=None)
+def test_export(testy_attach):  # the fixture ...
+    testy_attach("report.html")  # ... a path
+    testy.attach(b"hello", name="note.txt")  # or testy.attach(path_or_bytes, name=None, mime=None)
 ```
 
 Files you attach yourself are uploaded for every outcome whenever the mode is not `none`.
@@ -635,13 +632,11 @@ import pytest
 
 
 @pytest.mark.testy(1156)
-def test_login():
-    ...
+def test_login(): ...
 
 
 @pytest.mark.testy(1157, 1158)  # один тест, два кейса: результат получат оба
-def test_both():
-    ...
+def test_both(): ...
 ```
 
 Старый стиль тоже работает и делает то же самое:
@@ -651,8 +646,7 @@ from pytest_testy import testy
 
 
 @testy.id(1156)
-def test_login():
-    ...
+def test_login(): ...
 ```
 
 Тесты без маркера плагин игнорирует.
@@ -715,9 +709,9 @@ from pytest_testy import testy
 
 
 @pytest.mark.testy(1156)
-def test_export(testy_attach):               # фикстура ...
-    testy_attach("report.html")               # ... путь к файлу
-    testy.attach(b"hello", name="note.txt")   # или testy.attach(path_or_bytes, name=None, mime=None)
+def test_export(testy_attach):  # фикстура ...
+    testy_attach("report.html")  # ... путь к файлу
+    testy.attach(b"hello", name="note.txt")  # или testy.attach(path_or_bytes, name=None, mime=None)
 ```
 
 Файлы, добавленные вручную, загружаются при любом исходе, если режим не `none`.
