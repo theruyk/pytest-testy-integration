@@ -1,0 +1,89 @@
+name: Live (real TestY)
+
+# Runs the opt-in end-to-end tests (`pytest -m live`) against a real TestY backend started by
+# scripts/live-testy.sh. Deliberately only on pull requests into dev/main: no schedule and no
+# manual trigger. The job is NOT part of the merge gate unless the repository owner adds
+# "Live (real TestY) / live" to the required status checks in branch protection.
+on:
+  pull_request:
+    branches: [dev, main]
+
+permissions:
+  contents: read
+
+env:
+  # The TestY release the plugin is verified against. Bump it, together with the expected commit
+  # in scripts/live-testy.sh, whenever the TestY that the plugin targets is upgraded; the cache
+  # key below follows this value.
+  TESTY_VERSION: release/2.2.1
+
+concurrency:
+  group: live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  live:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    services:
+      postgres:
+        # Upstream TestY develops against 14.5.
+        image: postgres:14
+        env:
+          POSTGRES_USER: testy
+          POSTGRES_PASSWORD: testy
+          POSTGRES_DB: testy
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U testy -d testy"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+    env:
+      TESTY_LIVE_DIR: ${{ github.workspace }}/.testy-live
+      TESTY_LIVE_PG_DSN: postgresql://testy:testy@127.0.0.1:5432/testy
+    steps:
+      - uses: actions/checkout@v4
+
+      # TestY 2.2.1 runs on Python 3.11; the plugin is tested on 3.12 (the later step wins `python`).
+      - uses: actions/setup-python@v5
+        id: py311
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+
+      - name: Cache the TestY checkout and its virtualenv
+        uses: actions/cache@v4
+        with:
+          path: |
+            .testy-live/testy-src
+            .testy-live/venv
+            .testy-live/.version
+          key: testy-live-${{ runner.os }}-py${{ steps.py311.outputs.python-version }}-${{ env.TESTY_VERSION }}-${{ hashFiles('scripts/live-testy.sh') }}
+
+      - name: Install the plugin
+        run: python -m pip install -e '.[dev]'
+
+      - name: Start TestY
+        env:
+          TESTY_LIVE_PYTHON: ${{ steps.py311.outputs.python-path }}
+        run: scripts/live-testy.sh up
+
+      - name: Live tests
+        run: |
+          eval "$(scripts/live-testy.sh env)"
+          pytest -m live -ra
+
+      - name: Upload TestY logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: testy-live-logs
+          path: .testy-live/logs
+          if-no-files-found: ignore
+          retention-days: 7
