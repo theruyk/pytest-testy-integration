@@ -6,9 +6,9 @@ pytest_plugins = ["testy_plugin"]
 """
 
 import os
+from typing import Any
+
 import requests
-from typing import Dict, List, Optional, Any
-import pytest
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -33,9 +33,7 @@ class TestYConfig:
         missing = [field for field in required_fields if not getattr(self, field)]
 
         if missing:
-            raise ValueError(
-                f"Missing required configuration in .env: {', '.join(missing)}"
-            )
+            raise ValueError(f"Missing required configuration in .env: {', '.join(missing)}")
 
         if not self.plan_id:
             raise ValueError("Test plan ID is required (use --testy-plan)")
@@ -70,7 +68,7 @@ class TestYClient:
             print(f"TestY authentication failed: {e}")
             return False
 
-    def get_tests(self) -> Dict[str, Any]:
+    def get_tests(self) -> dict[str, Any]:
         """Get tests from TestY plan"""
         url = f"{self.config.url}/api/v2/tests/"
         params = {
@@ -88,9 +86,7 @@ class TestYClient:
             print(f"Failed to get tests from TestY: {e}")
             return {}
 
-    def send_result(
-        self, test_id: int, status_id: int, comment: str = ""
-    ) -> Optional[Dict[str, Any]]:
+    def send_result(self, test_id: int, status_id: int, comment: str = "") -> dict[str, Any] | None:
         """Send test result to TestY"""
         url = f"{self.config.url}/api/v2/results/"
         params = {"project": self.config.project_id}
@@ -110,7 +106,7 @@ class TestYDecorator:
     """Decorator for marking tests with TestY IDs"""
 
     def __init__(self):
-        self.test_ids: Dict[str, List[int]] = {}
+        self.test_ids: dict[str, list[int]] = {}
 
     def id(self, *ids: int):
         """Mark test with TestY test case IDs"""
@@ -139,9 +135,9 @@ class TestYPlugin:
 
     def __init__(self):
         self.config = TestYConfig()
-        self.client: Optional[TestYClient] = None
-        self.tests_data: Dict[int, Dict[str, Any]] = {}
-        self.case_to_instance: Dict[int, int] = {}  # Maps case ID to instance ID
+        self.client: TestYClient | None = None
+        self.tests_data: dict[int, dict[str, Any]] = {}
+        self.case_to_instance: dict[int, int] = {}  # Maps case ID to instance ID
 
     def pytest_addoption(self, parser):
         """Add command line options"""
@@ -236,13 +232,9 @@ class TestYPlugin:
                         f"TestY: Result sent for test {instance_id} (case {case_id}): {status_text}"
                     )
                 else:
-                    print(
-                        f"TestY: Failed to send result for test {instance_id} (case {case_id})"
-                    )
+                    print(f"TestY: Failed to send result for test {instance_id} (case {case_id})")
             else:
-                print(
-                    f"TestY Warning: Test case {case_id} not found in plan {self.config.plan_id}"
-                )
+                print(f"TestY Warning: Test case {case_id} not found in plan {self.config.plan_id}")
 
     def _get_test_result_from_report(self, report) -> tuple:
         """Determine test status and comment from test report"""
